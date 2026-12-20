@@ -1,5 +1,8 @@
 import { Module } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { AppConfig } from './config/configuration';
 import { AppConfigModule } from './config/config.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { MailModule } from './mail/mail.module';
@@ -8,10 +11,23 @@ import { UsersModule } from './users/users.module';
 import { InvitationsModule } from './invitations/invitations.module';
 import { AuditModule } from './audit/audit.module';
 import { JwtAuthGuard, RolesGuard } from './common';
+import { HealthController } from './health.controller';
 
 @Module({
   imports: [
     AppConfigModule,
+    ThrottlerModule.forRootAsync({
+      inject: [ConfigService],
+      useFactory: (configService: ConfigService) => {
+        const throttle = configService.get<AppConfig['throttle']>('throttle');
+        return [
+          {
+            ttl: throttle?.ttlMs ?? 60_000,
+            limit: throttle?.limit ?? 100,
+          },
+        ];
+      },
+    }),
     PrismaModule,
     MailModule,
     AuditModule,
@@ -19,7 +35,12 @@ import { JwtAuthGuard, RolesGuard } from './common';
     UsersModule,
     AuthModule,
   ],
+  controllers: [HealthController],
   providers: [
+    {
+      provide: APP_GUARD,
+      useClass: ThrottlerGuard,
+    },
     {
       provide: APP_GUARD,
       useClass: JwtAuthGuard,
