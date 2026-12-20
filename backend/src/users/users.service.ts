@@ -1,0 +1,327 @@
+import {
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { Prisma, Role, UserStatus } from '@prisma/client';
+import { PrismaService } from '../prisma/prisma.service';
+import { AuditService } from '../audit/audit.service';
+import { AuditAction } from '../audit/audit.actions';
+import { InvitationsService } from '../invitations/invitations.service';
+import { canInviteRole } from '../invitations/role-policy';
+import { MailService } from '../mail/mail.service';
+import { AuthenticatedUser, RequestMeta } from '../common/types/auth.types';
+import { InviteUserDto } from './dto/invite-user.dto';
+
+export interface UserSummaryResponse {
+  id: string;
+  email: string;
+  role: Role;
+  status: UserStatus;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface InviteResult {
+  user: UserSummaryResponse;
+  invitationExpiresAt: Date;
+  emailSent: boolean;
+}
+
+@Injectable()
+export class UsersService {
+  private readonly appUrl: string;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly invitationsService: InvitationsService,
+    private readonly auditService: AuditService,
+    private readonly mailService: MailService,
+    private readonly configService: ConfigService,
+  ) {
+    this.appUrl = this.configService.get<string>('appUrl') ?? 'http://localhost:5173';
+  }
+
+  async inviteUser(
+    dto: InviteUserDto,
+    requester: AuthenticatedUser,
+    meta: RequestMeta = {},
+  ): Promise<InviteResult> {
+    if (!canInviteRole(requester.role, dto.role)) {
+      await this.auditService.log({
+        userId: requester.id,
+        action: AuditAction.INVITATION_FORBIDDEN,
+        entity: 'User',
+        after: {
+          attemptedEmail: dto.email,
+          attemptedRole: dto.role,
+          requesterRole: requester.role,
+        },
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+      });
+      throw new ForbiddenException(
+        `Role ${requester.role} is not permitted to invite role ${dto.role}.`,
+      );
+    }
+
+    const email = dto.email.trim().toLowerCase();
+    const existing = await this.prisma.user.findUnique({ where: { email } });
+    if (existing) {
+      throw new ConflictException('A user with this email already exists.');
+    }
+
+    let result: {
+      user: UserSummaryResponse;
+      rawToken: string;
+      expiresAt: Date;
+      expiresInHours: number;
+    };
+
+    try {
+      result = await this.prisma.$transaction(async (tx) => {
+        const user = await tx.user.create({
+          data: {
+            email,
+            passwordHash: null,
+            role: dto.role,
+            status: UserStatus.PENDING,
+            createdById: requester.id,
+          },
+          select: {
+            id: true,
+            email: true,
+            role: true,
+            status: true,
+            createdAt: true,
+            updatedAt: true,
+          },
+        });
+
+        await this.createRoleProfile(tx, user.id, dto, email);
+
+        const createdInvitation = await this.invitationsService.createInvitation(
+          tx,
+          user.id,
+          requester.id,
+        );
+
+        await this.auditService.log(
+          {
+            userId: requester.id,
+            action: AuditAction.USER_INVITED,
+            entity: 'User',
+            entityId: user.id,
+            after: {
+              email: user.email,
+              role: user.role,
+              status: user.status,
+              invitationExpiresAt: createdInvitation.invitation.expiresAt.toISOString(),
+            },
+            ipAddress: meta.ipAddress,
+            userAgent: meta.userAgent,
+          },
+          tx,
+        );
+
+        return {
+          user,
+          rawToken: createdInvitation.rawToken,
+          expiresAt: createdInvitation.invitation.expiresAt,
+          expiresInHours: createdInvitation.expiresInHours,
+        };
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new ConflictException('A user with this email already exists.');
+      }
+      throw error;
+    }
+
+    const activationUrl = `${this.appUrl}/activate?token=${encodeURIComponent(result.rawToken)}`;
+    const emailSent = await this.mailService.sendInvitationEmail({
+      to: result.user.email,
+      name: dto.name,
+      activationUrl,
+      expiresInHours: result.expiresInHours,
+    });
+
+    return {
+      user: result.user,
+      invitationExpiresAt: result.expiresAt,
+      emailSent,
+    };
+  }
+
+  async resendInvitation(
+    targetUserId: string,
+    requester: AuthenticatedUser,
+    meta: RequestMeta = {},
+  ): Promise<InviteResult> {
+    const target = await this.prisma.user.findUnique({
+      where: { id: targetUserId },
+      include: {
+        ownerProfile: true,
+        tenantProfile: true,
+        vendorProfile: true,
+        staffProfile: true,
+      },
+    });
+
+    if (!target) {
+      throw new NotFoundException('User not found.');
+    }
+
+    if (!canInviteRole(requester.role, target.role)) {
+      await this.auditService.log({
+        userId: requester.id,
+        action: AuditAction.INVITATION_FORBIDDEN,
+        entity: 'User',
+        entityId: target.id,
+        after: {
+          action: 'resend_invitation',
+          targetRole: target.role,
+          requesterRole: requester.role,
+        },
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+      });
+      throw new ForbiddenException(
+        `Role ${requester.role} is not permitted to resend invitations for role ${target.role}.`,
+      );
+    }
+
+    if (target.status !== UserStatus.PENDING && target.status !== UserStatus.EXPIRED) {
+      throw new ConflictException(
+        `Cannot resend invitation for a user with status ${target.status}.`,
+      );
+    }
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      await this.invitationsService.invalidatePendingInvitations(tx, target.id);
+
+      const updatedUser = await tx.user.update({
+        where: { id: target.id },
+        data: { status: UserStatus.PENDING },
+        select: {
+          id: true,
+          email: true,
+          role: true,
+          status: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      });
+
+      const createdInvitation = await this.invitationsService.createInvitation(
+        tx,
+        target.id,
+        requester.id,
+      );
+
+      await this.auditService.log(
+        {
+          userId: requester.id,
+          action: AuditAction.INVITATION_RESENT,
+          entity: 'User',
+          entityId: target.id,
+          before: { status: target.status },
+          after: {
+            status: updatedUser.status,
+            invitationExpiresAt: createdInvitation.invitation.expiresAt.toISOString(),
+          },
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+        },
+        tx,
+      );
+
+      return {
+        user: updatedUser,
+        rawToken: createdInvitation.rawToken,
+        expiresAt: createdInvitation.invitation.expiresAt,
+        expiresInHours: createdInvitation.expiresInHours,
+      };
+    });
+
+    const displayName =
+      target.ownerProfile?.name ??
+      target.tenantProfile?.name ??
+      target.vendorProfile?.name ??
+      target.staffProfile?.name ??
+      target.email;
+
+    const activationUrl = `${this.appUrl}/activate?token=${encodeURIComponent(result.rawToken)}`;
+    const emailSent = await this.mailService.sendInvitationEmail({
+      to: result.user.email,
+      name: displayName,
+      activationUrl,
+      expiresInHours: result.expiresInHours,
+    });
+
+    return {
+      user: result.user,
+      invitationExpiresAt: result.expiresAt,
+      emailSent,
+    };
+  }
+
+  private async createRoleProfile(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    dto: InviteUserDto,
+    email: string,
+  ): Promise<void> {
+    switch (dto.role) {
+      case Role.OWNER:
+        await tx.owner.create({
+          data: {
+            userId,
+            name: dto.name,
+            phone: dto.phone ?? null,
+            bankDetails: (dto.bankDetails as Prisma.InputJsonValue | undefined) ?? Prisma.JsonNull,
+          },
+        });
+        break;
+      case Role.TENANT:
+        await tx.tenant.create({
+          data: {
+            userId,
+            name: dto.name,
+            phone: dto.phone ?? null,
+            nationalId: dto.nationalId ?? null,
+            emergencyContact: dto.emergencyContact ?? null,
+          },
+        });
+        break;
+      case Role.VENDOR:
+        await tx.vendor.create({
+          data: {
+            userId,
+            name: dto.name,
+            phone: dto.phone ?? null,
+            email,
+            category: dto.category ?? null,
+          },
+        });
+        break;
+      case Role.ADMIN:
+      case Role.PROPERTY_MANAGER:
+      case Role.ACCOUNTANT:
+        await tx.staffProfile.create({
+          data: {
+            userId,
+            name: dto.name,
+            phone: dto.phone ?? null,
+            jobTitle: dto.jobTitle ?? null,
+          },
+        });
+        break;
+      case Role.APPLICANT:
+        // No dedicated profile table in Phase 1.
+        break;
+    }
+  }
+}
