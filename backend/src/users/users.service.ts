@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   Injectable,
@@ -14,6 +15,7 @@ import { canInviteRole } from '../invitations/role-policy';
 import { MailService } from '../mail/mail.service';
 import { AuthenticatedUser, RequestMeta } from '../common/types/auth.types';
 import { InviteUserDto } from './dto/invite-user.dto';
+import { UpdateUserStatusDto } from './dto/update-user-status.dto';
 
 export interface UserSummaryResponse {
   id: string;
@@ -266,6 +268,85 @@ export class UsersService {
       invitationExpiresAt: result.expiresAt,
       emailSent,
     };
+  }
+
+  async updateUserStatus(
+    targetUserId: string,
+    dto: UpdateUserStatusDto,
+    requester: AuthenticatedUser,
+    meta: RequestMeta = {},
+  ): Promise<UserSummaryResponse> {
+    if (requester.id === targetUserId && dto.status === UserStatus.DISABLED) {
+      throw new BadRequestException('Administrators cannot disable their own account.');
+    }
+
+    const target = await this.prisma.user.findUnique({ where: { id: targetUserId } });
+    if (!target) {
+      throw new NotFoundException('User not found.');
+    }
+
+    if (dto.status === UserStatus.ACTIVE && !target.passwordHash) {
+      throw new ConflictException(
+        'Cannot activate a user who has not completed invitation setup. Use resend-invitation instead.',
+      );
+    }
+
+    if (target.status === dto.status) {
+      return {
+        id: target.id,
+        email: target.email,
+        role: target.role,
+        status: target.status,
+        createdAt: target.createdAt,
+        updatedAt: target.updatedAt,
+      };
+    }
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const user = await tx.user.update({
+        where: { id: target.id },
+        data: { status: dto.status },
+        select: {
+          id: true,
+          email: true,
+          role: true,
+          status: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      });
+
+      if (dto.status === UserStatus.DISABLED) {
+        await tx.refreshToken.updateMany({
+          where: { userId: target.id, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
+      }
+
+      await this.auditService.log(
+        {
+          userId: requester.id,
+          action:
+            dto.status === UserStatus.DISABLED
+              ? AuditAction.USER_DISABLED
+              : AuditAction.USER_ENABLED,
+          entity: 'User',
+          entityId: target.id,
+          before: { status: target.status },
+          after: {
+            status: dto.status,
+            allSessionsRevoked: dto.status === UserStatus.DISABLED,
+          },
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+        },
+        tx,
+      );
+
+      return user;
+    });
+
+    return updated;
   }
 
   private async createRoleProfile(

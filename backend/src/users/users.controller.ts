@@ -5,6 +5,7 @@ import {
   HttpStatus,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Req,
 } from '@nestjs/common';
@@ -16,6 +17,7 @@ import { CurrentUser, Roles } from '../common';
 import { AuthenticatedUser } from '../common/types/auth.types';
 import { extractRequestMeta } from '../common/utils/request.util';
 import { InviteUserDto } from './dto/invite-user.dto';
+import { UpdateUserStatusDto } from './dto/update-user-status.dto';
 import { UsersService } from './users.service';
 
 @ApiTags('Users')
@@ -55,5 +57,23 @@ export class UsersController {
     @Req() req: Request,
   ) {
     return this.usersService.resendInvitation(id, requester, extractRequestMeta(req));
+  }
+
+  @Patch(':id/status')
+  @Roles(Role.ADMIN)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Disable or re-enable a user account (ADMIN only)' })
+  @ApiResponse({ status: 200, description: 'User status updated' })
+  @ApiResponse({ status: 400, description: 'Cannot disable own account or invalid status' })
+  @ApiResponse({ status: 403, description: 'ADMIN role required' })
+  @ApiResponse({ status: 404, description: 'User not found' })
+  @ApiResponse({ status: 409, description: 'User has not activated yet' })
+  async updateStatus(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateUserStatusDto,
+    @CurrentUser() requester: AuthenticatedUser,
+    @Req() req: Request,
+  ) {
+    return this.usersService.updateUserStatus(id, dto, requester, extractRequestMeta(req));
   }
 }

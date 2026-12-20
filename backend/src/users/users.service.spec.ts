@@ -1,4 +1,4 @@
-import { ConflictException, ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Role, UserStatus } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
@@ -29,6 +29,7 @@ describe('UsersService (invitations)', () => {
     tenant: { create: jest.fn() },
     vendor: { create: jest.fn() },
     staffProfile: { create: jest.fn() },
+    refreshToken: { updateMany: jest.fn() },
   };
 
   const prismaMock = {
@@ -121,5 +122,48 @@ describe('UsersService (invitations)', () => {
     expect(result.user.status).toBe(UserStatus.PENDING);
     expect(result.emailSent).toBe(true);
     expect(JSON.stringify(result)).not.toContain('raw-token-value');
+  });
+
+  it('prevents an ADMIN from disabling their own account', async () => {
+    await expect(
+      service.updateUserStatus(admin.id, { status: UserStatus.DISABLED }, admin),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('disables a user, revokes all refresh tokens, and writes audit log in one transaction', async () => {
+    prismaMock.user.findUnique.mockResolvedValue({
+      id: 'tenant-1',
+      email: 'tenant@example.com',
+      role: Role.TENANT,
+      status: UserStatus.ACTIVE,
+      passwordHash: '$argon2id$hash',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    txMock.user.update.mockResolvedValue({
+      id: 'tenant-1',
+      email: 'tenant@example.com',
+      role: Role.TENANT,
+      status: UserStatus.DISABLED,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const result = await service.updateUserStatus(
+      'tenant-1',
+      { status: UserStatus.DISABLED },
+      admin,
+    );
+
+    expect(result.status).toBe(UserStatus.DISABLED);
+    expect(txMock.refreshToken.updateMany).toHaveBeenCalledTimes(1);
+    const revokeCall = txMock.refreshToken.updateMany.mock.calls[0] as [
+      { where: { userId: string; revokedAt: null } },
+    ];
+    expect(revokeCall[0].where).toEqual({ userId: 'tenant-1', revokedAt: null });
+    expect(auditMock.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'USER_DISABLED', entityId: 'tenant-1' }),
+      txMock,
+    );
   });
 });
