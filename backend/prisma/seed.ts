@@ -1,9 +1,17 @@
-import { PrismaClient, Role, UserStatus } from '@prisma/client';
+import {
+  ManagementFeeType,
+  PrismaClient,
+  PropertyType,
+  Role,
+  ScreeningStatus,
+  UnitStatus,
+  UserStatus,
+} from '@prisma/client';
 import * as argon2 from 'argon2';
 
 const prisma = new PrismaClient();
 
-async function main(): Promise<void> {
+async function ensureAdmin(): Promise<string> {
   const email = process.env.SEED_ADMIN_EMAIL?.trim().toLowerCase();
   const password = process.env.SEED_ADMIN_PASSWORD;
   const name = process.env.SEED_ADMIN_NAME?.trim() || 'System Admin';
@@ -18,18 +26,15 @@ async function main(): Promise<void> {
   }
 
   const existing = await prisma.user.findUnique({ where: { email } });
-
   if (existing) {
     console.log(`Seed skipped: admin user ${email} already exists.`);
-    return;
+    return existing.id;
   }
 
-  const passwordHash = await argon2.hash(password, {
-    type: argon2.argon2id,
-  });
+  const passwordHash = await argon2.hash(password, { type: argon2.argon2id });
 
-  await prisma.$transaction(async (tx) => {
-    const admin = await tx.user.create({
+  const admin = await prisma.$transaction(async (tx) => {
+    const created = await tx.user.create({
       data: {
         email,
         passwordHash,
@@ -47,20 +52,577 @@ async function main(): Promise<void> {
 
     await tx.auditLog.create({
       data: {
-        userId: admin.id,
+        userId: created.id,
         action: 'USER_SEEDED',
         entity: 'User',
-        entityId: admin.id,
+        entityId: created.id,
         after: {
-          email: admin.email,
-          role: admin.role,
-          status: admin.status,
+          email: created.email,
+          role: created.role,
+          status: created.status,
         },
       },
     });
+
+    return created;
   });
 
   console.log(`Seeded ADMIN user: ${email}`);
+  return admin.id;
+}
+
+async function ensureDemoStaff(
+  adminId: string,
+  passwordHash: string,
+  data: { email: string; role: Role; name: string; phone: string; jobTitle: string },
+): Promise<void> {
+  const existing = await prisma.user.findUnique({ where: { email: data.email } });
+  if (existing) {
+    return;
+  }
+
+  await prisma.user.create({
+    data: {
+      email: data.email,
+      passwordHash,
+      role: data.role,
+      status: UserStatus.ACTIVE,
+      createdById: adminId,
+      staffProfile: {
+        create: {
+          name: data.name,
+          phone: data.phone,
+          jobTitle: data.jobTitle,
+        },
+      },
+    },
+  });
+  console.log(`Seeded demo ${data.role}: ${data.email}`);
+}
+
+async function ensureDemoOwner(
+  adminId: string,
+  passwordHash: string,
+  data: {
+    email: string;
+    name: string;
+    phone: string;
+    address: string;
+    bankDetails: { bankName: string; accountLast4: string };
+  },
+): Promise<string> {
+  const existing = await prisma.user.findUnique({
+    where: { email: data.email },
+    include: { ownerProfile: true },
+  });
+  if (existing?.ownerProfile) {
+    return existing.ownerProfile.id;
+  }
+
+  const created = await prisma.user.create({
+    data: {
+      email: data.email,
+      passwordHash,
+      role: Role.OWNER,
+      status: UserStatus.ACTIVE,
+      createdById: adminId,
+      ownerProfile: {
+        create: {
+          name: data.name,
+          phone: data.phone,
+          address: data.address,
+          bankDetails: data.bankDetails,
+          isActive: true,
+        },
+      },
+    },
+    include: { ownerProfile: true },
+  });
+
+  console.log(`Seeded demo OWNER: ${data.email}`);
+  return created.ownerProfile!.id;
+}
+
+async function ensureDemoTenant(
+  adminId: string,
+  passwordHash: string,
+  data: {
+    email: string;
+    name: string;
+    phone: string;
+    nationalId: string;
+    emergencyContact: string;
+    screeningStatus: ScreeningStatus;
+    screeningNotes: string;
+  },
+): Promise<void> {
+  const existing = await prisma.user.findUnique({ where: { email: data.email } });
+  if (existing) {
+    return;
+  }
+
+  await prisma.user.create({
+    data: {
+      email: data.email,
+      passwordHash,
+      role: Role.TENANT,
+      status: UserStatus.ACTIVE,
+      createdById: adminId,
+      tenantProfile: {
+        create: {
+          name: data.name,
+          phone: data.phone,
+          nationalId: data.nationalId,
+          emergencyContact: data.emergencyContact,
+          screeningStatus: data.screeningStatus,
+          screeningNotes: data.screeningNotes,
+        },
+      },
+    },
+  });
+  console.log(`Seeded demo TENANT: ${data.email}`);
+}
+
+interface DemoUnitSpec {
+  unitNumber: string;
+  floor: number;
+  bedrooms: number;
+  bathrooms: string;
+  sizeSqm: string;
+  baseRent: number;
+  amenities: string[];
+  status: UnitStatus;
+}
+
+async function ensureDemoProperty(data: {
+  ownerId: string;
+  name: string;
+  addressLine: string;
+  city: string;
+  region: string;
+  country: string;
+  type: PropertyType;
+  description: string;
+  managementFeeType: ManagementFeeType;
+  managementFeeValue: number;
+  latitude: string;
+  longitude: string;
+  units: DemoUnitSpec[];
+}): Promise<void> {
+  const existing = await prisma.property.findFirst({
+    where: {
+      ownerId: data.ownerId,
+      name: data.name,
+      deletedAt: null,
+    },
+  });
+
+  if (existing) {
+    return;
+  }
+
+  await prisma.$transaction(async (tx) => {
+    const property = await tx.property.create({
+      data: {
+        ownerId: data.ownerId,
+        name: data.name,
+        addressLine: data.addressLine,
+        city: data.city,
+        region: data.region,
+        country: data.country,
+        type: data.type,
+        description: data.description,
+        managementFeeType: data.managementFeeType,
+        managementFeeValue: data.managementFeeValue,
+        latitude: data.latitude,
+        longitude: data.longitude,
+        isActive: true,
+      },
+    });
+
+    await tx.unit.createMany({
+      data: data.units.map((unit) => ({
+        propertyId: property.id,
+        unitNumber: unit.unitNumber,
+        floor: unit.floor,
+        bedrooms: unit.bedrooms,
+        bathrooms: unit.bathrooms,
+        sizeSqm: unit.sizeSqm,
+        baseRent: unit.baseRent,
+        amenities: unit.amenities,
+        status: unit.status,
+      })),
+    });
+  });
+
+  console.log(`Seeded demo property: ${data.name} (${data.units.length} units)`);
+}
+
+async function seedDemoData(adminId: string): Promise<void> {
+  if (process.env.NODE_ENV === 'production') {
+    console.log('Skipping demo data seed in production.');
+    return;
+  }
+
+  const demoPassword = process.env.SEED_DEMO_PASSWORD || 'DemoPass123!Erp';
+  const passwordHash = await argon2.hash(demoPassword, { type: argon2.argon2id });
+
+  await ensureDemoStaff(adminId, passwordHash, {
+    email: 'manager@realestate-erp.local',
+    role: Role.PROPERTY_MANAGER,
+    name: 'Jordan Lee',
+    phone: '+15550100001',
+    jobTitle: 'Property Manager',
+  });
+
+  await ensureDemoStaff(adminId, passwordHash, {
+    email: 'accountant@realestate-erp.local',
+    role: Role.ACCOUNTANT,
+    name: 'Taylor Morgan',
+    phone: '+15550100002',
+    jobTitle: 'Senior Accountant',
+  });
+
+  const owner1Id = await ensureDemoOwner(adminId, passwordHash, {
+    email: 'owner1@realestate-erp.local',
+    name: 'Harborview Holdings LLC',
+    phone: '+15550200001',
+    address: '100 Congress Ave, Suite 400, Austin, TX',
+    bankDetails: { bankName: 'First National Bank', accountLast4: '4821' },
+  });
+
+  const owner2Id = await ensureDemoOwner(adminId, passwordHash, {
+    email: 'owner2@realestate-erp.local',
+    name: 'Elena Rostova',
+    phone: '+15550200002',
+    address: '450 17th St, Denver, CO',
+    bankDetails: { bankName: 'Summit Trust Bank', accountLast4: '9304' },
+  });
+
+  await ensureDemoProperty({
+    ownerId: owner1Id,
+    name: 'Oakwood Residences',
+    addressLine: '240 Oakwood Dr',
+    city: 'Austin',
+    region: 'TX',
+    country: 'US',
+    type: PropertyType.APARTMENT_BUILDING,
+    description: 'Modern mid-rise apartment building close to downtown transit.',
+    managementFeeType: ManagementFeeType.PERCENTAGE,
+    managementFeeValue: 800, // 8.00%
+    latitude: '30.267153',
+    longitude: '-97.743057',
+    units: [
+      {
+        unitNumber: '101',
+        floor: 1,
+        bedrooms: 1,
+        bathrooms: '1.0',
+        sizeSqm: '58.50',
+        baseRent: 145000,
+        amenities: ['AC', 'Dishwasher', 'Balcony'],
+        status: UnitStatus.OCCUPIED,
+      },
+      {
+        unitNumber: '102',
+        floor: 1,
+        bedrooms: 2,
+        bathrooms: '1.5',
+        sizeSqm: '82.00',
+        baseRent: 185000,
+        amenities: ['AC', 'Dishwasher', 'Parking'],
+        status: UnitStatus.VACANT,
+      },
+      {
+        unitNumber: '201',
+        floor: 2,
+        bedrooms: 1,
+        bathrooms: '1.0',
+        sizeSqm: '60.00',
+        baseRent: 150000,
+        amenities: ['AC', 'Balcony'],
+        status: UnitStatus.OCCUPIED,
+      },
+      {
+        unitNumber: '202',
+        floor: 2,
+        bedrooms: 2,
+        bathrooms: '2.0',
+        sizeSqm: '88.00',
+        baseRent: 195000,
+        amenities: ['AC', 'Washer/Dryer', 'Parking'],
+        status: UnitStatus.UNDER_MAINTENANCE,
+      },
+      {
+        unitNumber: '301',
+        floor: 3,
+        bedrooms: 2,
+        bathrooms: '2.0',
+        sizeSqm: '90.00',
+        baseRent: 205000,
+        amenities: ['AC', 'Washer/Dryer', 'Balcony'],
+        status: UnitStatus.OCCUPIED,
+      },
+      {
+        unitNumber: '302',
+        floor: 3,
+        bedrooms: 3,
+        bathrooms: '2.0',
+        sizeSqm: '115.00',
+        baseRent: 255000,
+        amenities: ['AC', 'Washer/Dryer', 'Parking', 'Gym'],
+        status: UnitStatus.VACANT,
+      },
+    ],
+  });
+
+  await ensureDemoProperty({
+    ownerId: owner1Id,
+    name: 'Cedar Duplex Homes',
+    addressLine: '88 Cedar Ln',
+    city: 'Austin',
+    region: 'TX',
+    country: 'US',
+    type: PropertyType.HOUSE,
+    description: 'Renovated family duplex with fenced backyards.',
+    managementFeeType: ManagementFeeType.FIXED,
+    managementFeeValue: 25000, // $250.00
+    latitude: '30.285000',
+    longitude: '-97.720000',
+    units: [
+      {
+        unitNumber: 'A',
+        floor: 1,
+        bedrooms: 3,
+        bathrooms: '2.5',
+        sizeSqm: '142.00',
+        baseRent: 270000,
+        amenities: ['Garden', 'Garage', 'Pet Friendly'],
+        status: UnitStatus.OCCUPIED,
+      },
+      {
+        unitNumber: 'B',
+        floor: 1,
+        bedrooms: 3,
+        bathrooms: '2.5',
+        sizeSqm: '142.00',
+        baseRent: 270000,
+        amenities: ['Garden', 'Garage'],
+        status: UnitStatus.VACANT,
+      },
+    ],
+  });
+
+  await ensureDemoProperty({
+    ownerId: owner2Id,
+    name: 'Mile High Plaza',
+    addressLine: '1200 Market St',
+    city: 'Denver',
+    region: 'CO',
+    country: 'US',
+    type: PropertyType.COMMERCIAL,
+    description: 'Ground-floor retail and boutique office suites.',
+    managementFeeType: ManagementFeeType.PERCENTAGE,
+    managementFeeValue: 650, // 6.50%
+    latitude: '39.749500',
+    longitude: '-104.999900',
+    units: [
+      {
+        unitNumber: 'S-100',
+        floor: 1,
+        bedrooms: 0,
+        bathrooms: '1.0',
+        sizeSqm: '180.00',
+        baseRent: 420000,
+        amenities: ['Storefront', 'HVAC', 'Security'],
+        status: UnitStatus.OCCUPIED,
+      },
+      {
+        unitNumber: 'S-101',
+        floor: 1,
+        bedrooms: 0,
+        bathrooms: '1.0',
+        sizeSqm: '120.00',
+        baseRent: 310000,
+        amenities: ['Storefront', 'HVAC'],
+        status: UnitStatus.VACANT,
+      },
+      {
+        unitNumber: 'S-200',
+        floor: 2,
+        bedrooms: 0,
+        bathrooms: '2.0',
+        sizeSqm: '210.00',
+        baseRent: 480000,
+        amenities: ['Fiber Internet', 'Conference Room', 'Parking'],
+        status: UnitStatus.OCCUPIED,
+      },
+      {
+        unitNumber: 'S-201',
+        floor: 2,
+        bedrooms: 0,
+        bathrooms: '1.0',
+        sizeSqm: '95.00',
+        baseRent: 240000,
+        amenities: ['Fiber Internet', 'HVAC'],
+        status: UnitStatus.UNDER_MAINTENANCE,
+      },
+    ],
+  });
+
+  await ensureDemoProperty({
+    ownerId: owner2Id,
+    name: 'Pinecrest Commons',
+    addressLine: '510 Pinecrest Blvd',
+    city: 'Seattle',
+    region: 'WA',
+    country: 'US',
+    type: PropertyType.MIXED_USE,
+    description: 'Mixed-use complex with residential lofts above neighborhood cafes.',
+    managementFeeType: ManagementFeeType.PERCENTAGE,
+    managementFeeValue: 750, // 7.50%
+    latitude: '47.606209',
+    longitude: '-122.332069',
+    units: [
+      {
+        unitNumber: 'R-01',
+        floor: 1,
+        bedrooms: 0,
+        bathrooms: '1.0',
+        sizeSqm: '110.00',
+        baseRent: 320000,
+        amenities: ['Street Access', 'HVAC'],
+        status: UnitStatus.OCCUPIED,
+      },
+      {
+        unitNumber: 'R-02',
+        floor: 1,
+        bedrooms: 0,
+        bathrooms: '1.0',
+        sizeSqm: '98.00',
+        baseRent: 295000,
+        amenities: ['Street Access', 'HVAC'],
+        status: UnitStatus.VACANT,
+      },
+      {
+        unitNumber: '2A',
+        floor: 2,
+        bedrooms: 1,
+        bathrooms: '1.0',
+        sizeSqm: '55.00',
+        baseRent: 165000,
+        amenities: ['Dishwasher', 'Bike Storage'],
+        status: UnitStatus.OCCUPIED,
+      },
+      {
+        unitNumber: '2B',
+        floor: 2,
+        bedrooms: 1,
+        bathrooms: '1.0',
+        sizeSqm: '55.00',
+        baseRent: 165000,
+        amenities: ['Dishwasher', 'Bike Storage'],
+        status: UnitStatus.VACANT,
+      },
+      {
+        unitNumber: '3A',
+        floor: 3,
+        bedrooms: 2,
+        bathrooms: '2.0',
+        sizeSqm: '84.00',
+        baseRent: 225000,
+        amenities: ['Washer/Dryer', 'Balcony', 'View'],
+        status: UnitStatus.OCCUPIED,
+      },
+      {
+        unitNumber: '3B',
+        floor: 3,
+        bedrooms: 2,
+        bathrooms: '1.5',
+        sizeSqm: '79.00',
+        baseRent: 215000,
+        amenities: ['Washer/Dryer', 'Bike Storage'],
+        status: UnitStatus.VACANT,
+      },
+      {
+        unitNumber: '4A',
+        floor: 4,
+        bedrooms: 2,
+        bathrooms: '2.0',
+        sizeSqm: '92.00',
+        baseRent: 245000,
+        amenities: ['Washer/Dryer', 'Balcony', 'Parking'],
+        status: UnitStatus.UNDER_MAINTENANCE,
+      },
+      {
+        unitNumber: '4B',
+        floor: 4,
+        bedrooms: 1,
+        bathrooms: '1.0',
+        sizeSqm: '58.00',
+        baseRent: 175000,
+        amenities: ['Dishwasher', 'Balcony'],
+        status: UnitStatus.VACANT,
+      },
+    ],
+  });
+
+  const tenants = [
+    {
+      email: 'tenant1@realestate-erp.local',
+      name: 'Maya Patel',
+      phone: '+15550300001',
+      nationalId: 'ID-10001',
+      emergencyContact: 'Rohan Patel (+15550390001)',
+      screeningStatus: ScreeningStatus.APPROVED,
+      screeningNotes: 'Verified employment and references.',
+    },
+    {
+      email: 'tenant2@realestate-erp.local',
+      name: 'Liam Carter',
+      phone: '+15550300002',
+      nationalId: 'ID-10002',
+      emergencyContact: 'Sarah Carter (+15550390002)',
+      screeningStatus: ScreeningStatus.APPROVED,
+      screeningNotes: 'Strong credit and prior landlord reference.',
+    },
+    {
+      email: 'tenant3@realestate-erp.local',
+      name: 'Sofia Alvarez',
+      phone: '+15550300003',
+      nationalId: 'ID-10003',
+      emergencyContact: 'Diego Alvarez (+15550390003)',
+      screeningStatus: ScreeningStatus.IN_REVIEW,
+      screeningNotes: 'Awaiting income verification letter.',
+    },
+    {
+      email: 'tenant4@realestate-erp.local',
+      name: 'Noah Kim',
+      phone: '+15550300004',
+      nationalId: 'ID-10004',
+      emergencyContact: 'Grace Kim (+15550390004)',
+      screeningStatus: ScreeningStatus.PENDING,
+      screeningNotes: 'Invitation accepted; screening not yet started.',
+    },
+    {
+      email: 'tenant5@realestate-erp.local',
+      name: 'Amara Okafor',
+      phone: '+15550300005',
+      nationalId: 'ID-10005',
+      emergencyContact: 'Chidi Okafor (+15550390005)',
+      screeningStatus: ScreeningStatus.REJECTED,
+      screeningNotes: 'Did not meet minimum income criteria.',
+    },
+  ];
+
+  for (const tenant of tenants) {
+    await ensureDemoTenant(adminId, passwordHash, tenant);
+  }
+}
+
+async function main(): Promise<void> {
+  const adminId = await ensureAdmin();
+  await seedDemoData(adminId);
 }
 
 main()

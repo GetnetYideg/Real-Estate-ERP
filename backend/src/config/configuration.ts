@@ -29,6 +29,10 @@ export interface AppConfig {
     pass: string;
     from: string;
   };
+  storage: {
+    path: string;
+    maxUploadSizeBytes: number;
+  };
 }
 
 function parseBoolean(value: string | undefined, fallback: boolean): boolean {
@@ -85,6 +89,10 @@ export const configuration = (): AppConfig => {
       user: process.env.SMTP_USER ?? '',
       pass: process.env.SMTP_PASS ?? '',
       from: process.env.SMTP_FROM ?? 'Real Estate ERP <no-reply@realestate-erp.local>',
+    },
+    storage: {
+      path: process.env.FILE_STORAGE_PATH ?? './uploads',
+      maxUploadSizeBytes: parseNumber(process.env.MAX_UPLOAD_SIZE_BYTES, 10 * 1024 * 1024),
     },
   };
 };

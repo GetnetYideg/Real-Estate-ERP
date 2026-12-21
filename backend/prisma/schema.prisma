@@ -24,6 +24,46 @@ enum UserStatus {
   EXPIRED
 }
 
+enum PropertyType {
+  APARTMENT_BUILDING
+  HOUSE
+  COMMERCIAL
+  MIXED_USE
+}
+
+enum ManagementFeeType {
+  PERCENTAGE
+  FIXED
+}
+
+enum UnitStatus {
+  VACANT
+  OCCUPIED
+  UNDER_MAINTENANCE
+}
+
+enum ScreeningStatus {
+  PENDING
+  IN_REVIEW
+  APPROVED
+  REJECTED
+}
+
+enum DocumentEntityType {
+  PROPERTY
+  UNIT
+  TENANT
+  OWNER
+}
+
+enum DocumentCategory {
+  TITLE_DEED
+  FLOOR_PLAN
+  PHOTO
+  ID_DOCUMENT
+  OTHER
+}
+
 model User {
   id           String     @id @default(uuid())
   email        String     @unique
@@ -41,6 +81,7 @@ model User {
   refreshTokens      RefreshToken[]
   passwordResets     PasswordReset[]
   auditLogs          AuditLog[]
+  uploadedDocuments  Document[]
   ownerProfile       Owner?
   tenantProfile      Tenant?
   vendorProfile      Vendor?
@@ -98,32 +139,124 @@ model PasswordReset {
 }
 
 model Owner {
-  id          String   @id @default(uuid())
-  userId      String   @unique @map("user_id")
+  id          String    @id @default(uuid())
+  userId      String    @unique @map("user_id")
   name        String
   phone       String?
-  bankDetails Json?    @map("bank_details")
-  createdAt   DateTime @default(now()) @map("created_at")
-  updatedAt   DateTime @updatedAt @map("updated_at")
+  address     String?
+  bankDetails Json?     @map("bank_details")
+  isActive    Boolean   @default(true) @map("is_active")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+  deletedAt   DateTime? @map("deleted_at")
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  properties Property[]
 
+  @@index([isActive])
+  @@index([deletedAt])
   @@map("owners")
 }
 
 model Tenant {
-  id               String   @id @default(uuid())
-  userId           String   @unique @map("user_id")
+  id               String          @id @default(uuid())
+  userId           String          @unique @map("user_id")
   name             String
   phone            String?
-  nationalId       String?  @map("national_id")
-  emergencyContact String?  @map("emergency_contact")
-  createdAt        DateTime @default(now()) @map("created_at")
-  updatedAt        DateTime @updatedAt @map("updated_at")
+  nationalId       String?         @map("national_id")
+  emergencyContact String?         @map("emergency_contact")
+  screeningStatus  ScreeningStatus @default(PENDING) @map("screening_status")
+  screeningNotes   String?         @map("screening_notes")
+  isActive         Boolean         @default(true) @map("is_active")
+  createdAt        DateTime        @default(now()) @map("created_at")
+  updatedAt        DateTime        @updatedAt @map("updated_at")
+  deletedAt        DateTime?       @map("deleted_at")
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  @@index([screeningStatus])
+  @@index([deletedAt])
   @@map("tenants")
+}
+
+model Property {
+  id                 String            @id @default(uuid())
+  ownerId            String            @map("owner_id")
+  name               String
+  addressLine        String            @map("address_line")
+  city               String
+  region             String
+  country            String
+  type               PropertyType
+  description        String?
+  managementFeeType  ManagementFeeType @map("management_fee_type")
+  /// Money convention: integer minor units.
+  /// FIXED = cents (e.g., 20000 = 200.00). PERCENTAGE = basis points 0..10000 (e.g., 850 = 8.50%).
+  managementFeeValue Int               @map("management_fee_value")
+  latitude           Decimal?          @db.Decimal(9, 6)
+  longitude          Decimal?          @db.Decimal(9, 6)
+  isActive           Boolean           @default(true) @map("is_active")
+  createdAt          DateTime          @default(now()) @map("created_at")
+  updatedAt          DateTime          @updatedAt @map("updated_at")
+  deletedAt          DateTime?         @map("deleted_at")
+
+  owner Owner  @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  units Unit[]
+
+  @@index([ownerId])
+  @@index([city])
+  @@index([type])
+  @@index([isActive])
+  @@index([deletedAt])
+  @@map("properties")
+}
+
+/// Note: PostgreSQL partial unique index enforcing uniqueness among non-deleted units
+/// is defined in migration SQL:
+///   CREATE UNIQUE INDEX "units_property_id_unit_number_active_idx"
+///   ON "units" ("property_id", "unit_number") WHERE "deleted_at" IS NULL;
+model Unit {
+  id         String     @id @default(uuid())
+  propertyId String     @map("property_id")
+  unitNumber String     @map("unit_number")
+  floor      Int?
+  bedrooms   Int        @default(0)
+  bathrooms  Decimal    @db.Decimal(3, 1)
+  sizeSqm    Decimal?   @map("size_sqm") @db.Decimal(8, 2)
+  /// Money convention: integer minor units / cents (e.g., 150000 = 1500.00).
+  baseRent   Int        @map("base_rent")
+  amenities  String[]   @default([])
+  status     UnitStatus @default(VACANT)
+  createdAt  DateTime   @default(now()) @map("created_at")
+  updatedAt  DateTime   @updatedAt @map("updated_at")
+  deletedAt  DateTime?  @map("deleted_at")
+
+  property Property @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+
+  @@index([propertyId])
+  @@index([status])
+  @@index([baseRent])
+  @@index([deletedAt])
+  @@map("units")
+}
+
+model Document {
+  id           String             @id @default(uuid())
+  entityType   DocumentEntityType @map("entity_type")
+  entityId     String             @map("entity_id")
+  category     DocumentCategory
+  originalName String             @map("original_name")
+  storedName   String             @unique @map("stored_name")
+  mimeType     String             @map("mime_type")
+  sizeBytes    Int                @map("size_bytes")
+  uploadedById String?            @map("uploaded_by_id")
+  createdAt    DateTime           @default(now()) @map("created_at")
+
+  uploadedBy User? @relation(fields: [uploadedById], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId])
+  @@index([uploadedById])
+  @@map("documents")
 }
 
 model Vendor {
