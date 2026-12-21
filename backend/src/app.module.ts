@@ -11,6 +11,7 @@ import { UsersModule } from './users/users.module';
 import { InvitationsModule } from './invitations/invitations.module';
 import { AuditModule } from './audit/audit.module';
 import { OwnersModule } from './owners/owners.module';
+import { TenantsModule } from './tenants/tenants.module';
 import { JwtAuthGuard, RolesGuard } from './common';
 import { HealthController } from './health.controller';
 
@@ -36,6 +37,7 @@ import { HealthController } from './health.controller';
     UsersModule,
     AuthModule,
     OwnersModule,
+    TenantsModule,
   ],
   controllers: [HealthController],
   providers: [
