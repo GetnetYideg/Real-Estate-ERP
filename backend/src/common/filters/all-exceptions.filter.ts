@@ -57,6 +57,22 @@ export class AllExceptionsFilter implements ExceptionFilter {
       } else {
         this.logger.error(`Prisma error ${exception.code} on ${request.method} ${request.url}`);
       }
+    } else if (
+      typeof exception === 'object' &&
+      exception !== null &&
+      'name' in exception &&
+      exception.name === 'MulterError' &&
+      'code' in exception
+    ) {
+      if (exception.code === 'LIMIT_FILE_SIZE') {
+        statusCode = HttpStatus.PAYLOAD_TOO_LARGE;
+        error = 'Payload Too Large';
+        message = 'Uploaded file exceeds the maximum allowed size.';
+      } else {
+        statusCode = HttpStatus.BAD_REQUEST;
+        error = 'Bad Request';
+        message = 'Invalid file upload request.';
+      }
     } else {
       const errMsg = exception instanceof Error ? exception.message : 'Unknown error';
       this.logger.error(`Unhandled exception on ${request.method} ${request.url}: ${errMsg}`);
