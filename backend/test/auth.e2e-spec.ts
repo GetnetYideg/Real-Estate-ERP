@@ -1,5 +1,6 @@
 import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
+import { ThrottlerStorage } from '@nestjs/throttler';
 import { Role, UserStatus } from '@prisma/client';
 import * as argon2 from 'argon2';
 import request, { Response as SupertestResponse } from 'supertest';
@@ -108,6 +109,16 @@ describe('Phase 1 Auth & RBAC (e2e)', () => {
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     })
+      .overrideProvider(ThrottlerStorage)
+      .useValue({
+        increment: () =>
+          Promise.resolve({
+            totalHits: 1,
+            timeToExpire: 60_000,
+            isBlocked: false,
+            timeToBlockExpire: 0,
+          }),
+      })
       .overrideProvider(MailService)
       .useValue(mailServiceMock)
       .compile();
@@ -118,10 +129,13 @@ describe('Phase 1 Auth & RBAC (e2e)', () => {
 
     prisma = app.get(PrismaService);
 
+    await prisma.document.deleteMany();
     await prisma.auditLog.deleteMany();
     await prisma.refreshToken.deleteMany();
     await prisma.passwordReset.deleteMany();
     await prisma.invitation.deleteMany();
+    await prisma.unit.deleteMany();
+    await prisma.property.deleteMany();
     await prisma.owner.deleteMany();
     await prisma.tenant.deleteMany();
     await prisma.vendor.deleteMany();

@@ -40,8 +40,10 @@ export function configureApp(app: INestApplication, options?: { enableSwagger?: 
   if (options?.enableSwagger !== false) {
     const swaggerConfig = new DocumentBuilder()
       .setTitle('Real Estate Management ERP API')
-      .setDescription('Phase 1 Foundation: Auth, Invitations, RBAC, and Audit Logging')
-      .setVersion('1.0.0')
+      .setDescription(
+        'Phase 1 (Foundation: Auth, Invitations, RBAC, Audit) + Phase 2 (Core Data: Owners, Tenants, Properties, Units, Documents)',
+      )
+      .setVersion('2.0.0')
       .addBearerAuth()
       .build();
 
