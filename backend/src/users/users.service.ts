@@ -291,6 +291,21 @@ export class UsersService {
       );
     }
 
+    if (dto.status === UserStatus.DISABLED && target.role === Role.OWNER) {
+      const activeProperties = await this.prisma.property.count({
+        where: {
+          owner: { userId: target.id, deletedAt: null },
+          isActive: true,
+          deletedAt: null,
+        },
+      });
+      if (activeProperties > 0) {
+        throw new ConflictException(
+          'Cannot disable an owner account that still has active properties.',
+        );
+      }
+    }
+
     if (target.status === dto.status) {
       return {
         id: target.id,
