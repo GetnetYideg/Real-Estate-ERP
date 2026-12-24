@@ -15,6 +15,7 @@ import { TenantsModule } from './tenants/tenants.module';
 import { PropertiesModule } from './properties/properties.module';
 import { UnitsModule } from './units/units.module';
 import { DocumentsModule } from './documents/documents.module';
+import { LeasesModule } from './leases/leases.module';
 import { JwtAuthGuard, RolesGuard } from './common';
 import { HealthController } from './health.controller';
 
@@ -44,6 +45,7 @@ import { HealthController } from './health.controller';
     PropertiesModule,
     UnitsModule,
     DocumentsModule,
+    LeasesModule,
   ],
   controllers: [HealthController],
   providers: [
