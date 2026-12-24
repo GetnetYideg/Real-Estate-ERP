@@ -265,4 +265,52 @@ describe('LeasesService', () => {
       service.activate('l-1', manager, {}, new Date('2027-01-01T00:00:00Z')),
     ).rejects.toThrow(BadRequestException);
   });
+
+  it('creates a renewal DRAFT starting the day after endDate and blocks a second pending renewal', async () => {
+    txMock.lease.findUnique.mockResolvedValue({
+      id: 'l-old',
+      unitId: 'u-1',
+      tenantId: 't-1',
+      status: LeaseStatus.EXPIRING,
+      startDate: parseCalendarDate('2026-01-01'),
+      endDate: parseCalendarDate('2026-12-31'),
+      rentAmount: 150000,
+      depositAmount: 150000,
+      billingDay: 1,
+      currency: 'USD',
+      terms: 'Original terms',
+      unit: { deletedAt: null },
+    });
+    txMock.lease.findFirst.mockResolvedValueOnce(null);
+    txMock.lease.create.mockResolvedValue({
+      id: 'l-new',
+      renewedFromLeaseId: 'l-old',
+      startDate: parseCalendarDate('2027-01-01'),
+      endDate: parseCalendarDate('2027-12-31'),
+      rentAmount: 160000,
+      depositAmount: 150000,
+      status: LeaseStatus.DRAFT,
+    });
+
+    const renewed = await service.renew(
+      'l-old',
+      { newEndDate: '2027-12-31', newRentAmount: 160000 },
+      manager,
+    );
+    expect(renewed.id).toBe('l-new');
+    expect(txMock.lease.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          startDate: parseCalendarDate('2027-01-01'),
+          renewedFromLeaseId: 'l-old',
+          status: LeaseStatus.DRAFT,
+        }) as Record<string, unknown>,
+      }),
+    );
+
+    txMock.lease.findFirst.mockResolvedValueOnce({ id: 'l-new' });
+    await expect(service.renew('l-old', { newEndDate: '2027-12-31' }, manager)).rejects.toThrow(
+      ConflictException,
+    );
+  });
 });

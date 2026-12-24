@@ -19,6 +19,7 @@ import { AuthenticatedUser, CurrentUser, Roles } from '../common';
 import { extractRequestMeta } from '../common/utils/request.util';
 import { CreateLeaseDto } from './dto/create-lease.dto';
 import { ListLeasesQueryDto } from './dto/list-leases-query.dto';
+import { RenewLeaseDto } from './dto/renew-lease.dto';
 import { UpdateLeaseDto } from './dto/update-lease.dto';
 import { LeasesService } from './leases.service';
 
@@ -130,5 +131,27 @@ export class LeasesController {
     @Req() req: Request,
   ) {
     return this.leasesService.activate(id, requester, extractRequestMeta(req));
+  }
+
+  @Post(':id/renew')
+  @Roles(Role.ADMIN, Role.PROPERTY_MANAGER)
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({
+    summary: 'Create a renewal DRAFT starting the day after the old lease endDate (max 1 pending)',
+  })
+  @ApiResponse({ status: 201, description: 'Renewal DRAFT created' })
+  @ApiResponse({ status: 400, description: 'Invalid newEndDate or term < 1 month' })
+  @ApiResponse({ status: 404, description: 'Lease not found' })
+  @ApiResponse({
+    status: 409,
+    description: 'Lease not ACTIVE/EXPIRING or pending renewal already exists',
+  })
+  async renew(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: RenewLeaseDto,
+    @CurrentUser() requester: AuthenticatedUser,
+    @Req() req: Request,
+  ) {
+    return this.leasesService.renew(id, dto, requester, extractRequestMeta(req));
   }
 }

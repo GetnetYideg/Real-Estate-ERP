@@ -30,6 +30,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { UnitsService } from '../units/units.service';
 import { CreateLeaseDto } from './dto/create-lease.dto';
 import { ListLeasesQueryDto } from './dto/list-leases-query.dto';
+import { RenewLeaseDto } from './dto/renew-lease.dto';
 import { UpdateLeaseDto } from './dto/update-lease.dto';
 import { assertLeaseTransition, OCCUPYING_LEASE_STATUSES } from './lease-transitions';
 import { LEASE_SELECT, LeaseView } from './leases.select';
@@ -591,6 +592,87 @@ export class LeasesService {
     });
 
     return activated;
+  }
+
+  async renew(
+    id: string,
+    dto: RenewLeaseDto,
+    requester: AuthenticatedUser,
+    meta: RequestMeta = {},
+  ): Promise<LeaseView> {
+    const newEndDate = parseCalendarDate(dto.newEndDate);
+
+    return this.prisma.$transaction(async (tx) => {
+      const existing = await tx.lease.findUnique({
+        where: { id },
+        include: { unit: { select: { deletedAt: true } } },
+      });
+
+      if (!existing) {
+        throw new NotFoundException('Lease not found.');
+      }
+
+      if (!OCCUPYING_LEASE_STATUSES.includes(existing.status)) {
+        throw new ConflictException(
+          `Only ACTIVE or EXPIRING leases can be renewed (current status: ${existing.status}).`,
+        );
+      }
+
+      const pendingRenewal = await tx.lease.findFirst({
+        where: {
+          renewedFromLeaseId: existing.id,
+          status: LeaseStatus.DRAFT,
+        },
+        select: { id: true },
+      });
+
+      if (pendingRenewal) {
+        throw new ConflictException('A pending renewal DRAFT already exists for this lease.');
+      }
+
+      const newStartDate = addDays(existing.endDate, 1);
+      this.validateLeaseTerm(newStartDate, newEndDate);
+
+      const renewal = await tx.lease.create({
+        data: {
+          unitId: existing.unitId,
+          tenantId: existing.tenantId,
+          startDate: newStartDate,
+          endDate: newEndDate,
+          rentAmount: dto.newRentAmount ?? existing.rentAmount,
+          depositAmount: dto.newDepositAmount ?? existing.depositAmount,
+          billingDay: existing.billingDay,
+          currency: existing.currency,
+          status: LeaseStatus.DRAFT,
+          terms: dto.terms ?? existing.terms,
+          renewedFromLeaseId: existing.id,
+          createdById: requester.id,
+        },
+        select: LEASE_SELECT,
+      });
+
+      await this.auditService.log(
+        {
+          userId: requester.id,
+          action: AuditAction.LEASE_RENEWED,
+          entity: 'Lease',
+          entityId: renewal.id,
+          after: {
+            renewedFromLeaseId: existing.id,
+            startDate: formatCalendarDate(renewal.startDate),
+            endDate: formatCalendarDate(renewal.endDate),
+            rentAmount: renewal.rentAmount,
+            depositAmount: renewal.depositAmount,
+            status: renewal.status,
+          },
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+        },
+        tx,
+      );
+
+      return renewal;
+    });
   }
 
   /**
