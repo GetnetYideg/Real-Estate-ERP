@@ -130,6 +130,10 @@ describe('Phase 1 Auth & RBAC (e2e)', () => {
     prisma = app.get(PrismaService);
 
     await prisma.document.deleteMany();
+    await prisma.leaseReminder.deleteMany();
+    await prisma.depositDeduction.deleteMany();
+    await prisma.deposit.deleteMany();
+    await prisma.lease.deleteMany();
     await prisma.auditLog.deleteMany();
     await prisma.refreshToken.deleteMany();
     await prisma.passwordReset.deleteMany();

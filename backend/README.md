@@ -1,14 +1,15 @@
-# Real Estate Management ERP — Backend (Phases 1 & 2)
+# Real Estate Management ERP — Backend (Phases 1–3)
 
 NestJS + TypeScript (strict mode) + PostgreSQL 16 + Prisma ORM REST API implementing:
 
 - **Phase 1 (Foundation):** invitation-based registration, JWT auth (15-min access token + rotating 7-day `httpOnly` refresh cookie with reuse detection), single-use password reset, global RBAC (`JwtAuthGuard`, `RolesGuard`), audit logging, Swagger at `/api/docs`, and health check at `/api/v1/health`.
 - **Phase 2 (Core Data):** Owners, Tenants, Properties, Units (with bulk creation and lease-reserved occupancy rules), and Documents (secure multipart uploads with magic-byte verification and a swappable `StorageService` interface).
+- **Phase 3 (Lease Management):** Lease CRUD & state machine, PostgreSQL `btree_gist` overlap exclusion constraint, atomic activation/renewal/termination, security deposit tracking & settlement, idempotent daily lifecycle cron job + renewal reminders, on-demand PDF lease agreements, and tenant/owner/unit integrations.
 
 ## Prerequisites
 
 - Node.js 20 LTS or later
-- Docker & Docker Compose (or a local PostgreSQL 16 instance)
+- Docker & Docker Compose (or a local PostgreSQL 16 instance with `btree_gist` extension available — included in standard Postgres 16)
 
 ## Quick Start
 
@@ -20,7 +21,7 @@ NestJS + TypeScript (strict mode) + PostgreSQL 16 + Prisma ORM REST API implemen
 
    - PostgreSQL: `localhost:5432` (creates both `realestate_erp` and `realestate_erp_test`)
    - MailHog SMTP: `localhost:1025`
-   - MailHog Web UI: http://localhost:8025 (view invitation & password reset emails here in dev)
+   - MailHog Web UI: http://localhost:8025 (view invitation, reset, activation, reminder, and termination emails)
 
 2. Configure environment variables:
 
@@ -28,8 +29,6 @@ NestJS + TypeScript (strict mode) + PostgreSQL 16 + Prisma ORM REST API implemen
    cd backend
    cp .env.example .env
    ```
-
-   Update `JWT_SECRET` (minimum 32 characters in production) and `SEED_ADMIN_*` as needed.
 
 3. Install dependencies, run migrations, and seed the database:
 
@@ -49,9 +48,11 @@ NestJS + TypeScript (strict mode) + PostgreSQL 16 + Prisma ORM REST API implemen
    - Health check: http://localhost:3000/api/v1/health
    - Swagger docs: http://localhost:3000/api/docs
 
-## Seeded Demo Accounts (Non-Production Only)
+## Seeded Demo Accounts & Data (Non-Production Only)
 
-Running `npx prisma db seed` outside production seeds the initial admin plus demo data (**2 owners, 4 properties, 20 units with mixed statuses, 5 tenants**, plus manager and accountant logins). Re-running the seed is idempotent.
+Running `npx prisma db seed` outside production seeds:
+- **2 owners, 4 properties, 20 units, 5 tenants** (+ manager & accountant accounts)
+- **8 demo leases:** 1 `DRAFT`, 4 `ACTIVE`, 1 `EXPIRING` (within 30 days), 1 `EXPIRED`, 1 `TERMINATED` (with partial deposit refund & deduction), with unit `OCCUPIED`/`VACANT` statuses reconciled automatically to match active/expiring leases.
 
 | Role | Email | Password |
 |---|---|---|
@@ -64,22 +65,36 @@ Running `npx prisma db seed` outside production seeds the initial admin plus dem
 
 > Do **not** use default passwords in production. Demo data is skipped automatically when `NODE_ENV=production`.
 
-## Money & Fee Convention
+## Lease Lifecycle
 
-All monetary values are stored as **integers in minor units** (never floating point):
+```mermaid
+stateDiagram-v2
+    [*] --> DRAFT: POST /leases (or /renew)
+    DRAFT --> ACTIVE: POST /leases/:id/activate
+    ACTIVE --> EXPIRING: Daily job (endDate <= 60 days)
+    ACTIVE --> TERMINATED: POST /leases/:id/terminate
+    EXPIRING --> TERMINATED: POST /leases/:id/terminate
+    ACTIVE --> EXPIRED: Daily job (endDate passed)
+    EXPIRING --> EXPIRED: Daily job (endDate passed)
+    EXPIRED --> [*]
+    TERMINATED --> [*]
+```
 
-- `Unit.baseRent`: integer cents (e.g., `185000` = `$1,850.00`).
-- `Property.managementFeeValue`:
-  - When `managementFeeType = FIXED`: integer cents (e.g., `25000` = `$250.00`).
-  - When `managementFeeType = PERCENTAGE`: basis points `0..10000` (e.g., `850` = `8.50%`).
+- **Overlap protection:** enforced both inside the transaction (`SELECT ... FOR UPDATE` + overlap query) and in PostgreSQL via a GiST exclusion constraint (`btree_gist`) on `(unit_id, daterange(start_date, end_date, '[]')) WHERE status IN ('ACTIVE', 'EXPIRING')`. Adjacent leases (`2027-01-31` → `2027-02-01`) are allowed; `DRAFT` leases never block.
+- **Deposit handling:** created with status `HELD` on activation (Phase 4 Billing hook ready for payment confirmation). On renewal activation, the existing `Deposit` row transfers to the renewal lease (`carriedFromLeaseId` recorded, amount updated if changed). On termination, deductions are recorded as `DepositDeduction` rows and status settles to `REFUNDED`, `PARTIALLY_REFUNDED`, or `FORFEITED`.
+- **Daily lifecycle job:** runs every day at `01:00` in `APP_TIMEZONE` (default `UTC`). Idempotently moves `ACTIVE` leases ending within 60 days to `EXPIRING`, sends deduplicated 60-day and 30-day reminders (`lease_reminders` unique on `(lease_id, type)`), and expires past-endDate leases while vacating units only when no other `ACTIVE`/`EXPIRING` lease exists. Trigger manually in dev/demos via `POST /api/v1/leases/jobs/run` (`ADMIN` only; disabled when `ENABLE_MANUAL_JOBS=false` / production).
+- **Lease PDFs:** generated on demand via PDFKit using `src/leases/templates/lease-agreement.template.ts`, formatted with `APP_LOCALE` (default `en-US`) and `COMPANY_NAME`, streamed with `application/pdf` and `nosniff`.
+
+## Money, Fee & Date Conventions
+
+- All money values are **integers in minor units** (e.g., `185000` = `$1,850.00`), never floating point.
+- `Property.managementFeeValue`: cents for `FIXED`, basis points `0..10000` for `PERCENTAGE` (e.g., `850` = `8.50%`).
+- All lease dates (`startDate`, `endDate`, `terminatedAt`) are stored as PostgreSQL `DATE` (`YYYY-MM-DD`, zero time-of-day bugs).
 
 ## Document Upload Storage
 
-- Handled through the `StorageService` interface (`src/documents/storage/storage.interface.ts`) with a `LocalDiskStorageService` implementation so S3/object storage can be swapped in later without changing business logic.
-- Files are stored outside static web roots at `FILE_STORAGE_PATH` (default `./uploads`) using random UUID filenames (`<uuid>.<ext>`). Client filenames are never used in filesystem paths.
-- Only `pdf`, `jpg`, `png`, and `webp` files are accepted, verified by **both** file extension and actual file header magic bytes (`src/common/utils/file-signature.util.ts`).
-- Maximum upload size is enforced by `MAX_UPLOAD_SIZE_BYTES` (default `10485760` = 10 MB) in both Multer and `DocumentsService`, returning `413 Payload Too Large` when exceeded.
-- Downloads are served strictly through `GET /api/v1/documents/:id/download` with JWT auth, per-entity ownership checks, verified `Content-Type`, `Content-Disposition: attachment`, and `X-Content-Type-Options: nosniff`.
+- Swappable `StorageService` interface (`src/documents/storage/storage.interface.ts`) with `LocalDiskStorageService` rooted at `FILE_STORAGE_PATH` (default `./uploads`).
+- Only `pdf`, `jpg`, `png`, and `webp` allowed, verified by extension **and** magic bytes (`src/common/utils/file-signature.util.ts`), stored under random UUID filenames, served strictly via authenticated streaming downloads.
 
 ## Environment Variables
 
@@ -87,7 +102,7 @@ All monetary values are stored as **integers in minor units** (never floating po
 |---|---|---|
 | `NODE_ENV` | Runtime environment (`development`, `production`, `test`) | `development` |
 | `PORT` | HTTP server port | `3000` |
-| `APP_URL` | Frontend base URL used in email activation/reset links | `http://localhost:5173` |
+| `APP_URL` | Frontend base URL used in email links | `http://localhost:5173` |
 | `CORS_ORIGINS` | Comma-separated allowed CORS origins | `http://localhost:5173,http://localhost:3000` |
 | `DATABASE_URL` | PostgreSQL connection string | `postgresql://postgres:postgres@localhost:5432/realestate_erp?schema=public` |
 | `TEST_DATABASE_URL` | Dedicated PostgreSQL database for e2e tests | `postgresql://postgres:postgres@localhost:5432/realestate_erp_test?schema=public` |
@@ -98,12 +113,17 @@ All monetary values are stored as **integers in minor units** (never floating po
 | `COOKIE_NAME` | Refresh token cookie name | `refresh_token` |
 | `INVITATION_EXPIRES_HOURS` | Invitation token lifetime (hours) | `48` |
 | `PASSWORD_RESET_EXPIRES_MINUTES` | Password reset token lifetime (minutes) | `60` |
-| `THROTTLE_TTL_MS` | Global rate-limit window (ms) | `60000` |
-| `THROTTLE_LIMIT` | Global max requests per window | `100` |
+| `THROTTLE_TTL_MS` / `THROTTLE_LIMIT` | Global rate-limit window (ms) / limit | `60000` / `100` |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_SECURE` | SMTP server config (MailHog in dev) | `localhost` / `1025` / `false` |
 | `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` | SMTP auth and From header | `""` / `""` / `"Real Estate ERP <no-reply@realestate-erp.local>"` |
 | `FILE_STORAGE_PATH` | Local directory for uploaded documents | `./uploads` |
 | `MAX_UPLOAD_SIZE_BYTES` | Maximum upload file size in bytes | `10485760` (10 MB) |
+| `COMPANY_NAME` | Landlord/management company name on lease PDFs | `"Real Estate Management ERP"` |
+| `APP_TIMEZONE` | IANA timezone for "today" and daily lease cron job | `UTC` |
+| `APP_LOCALE` | Locale used for formatting money & dates in PDFs/emails | `en-US` |
+| `LEASE_MAX_FUTURE_ACTIVATION_DAYS` | Max days in future a lease `startDate` may be activated | `7` |
+| `LEASE_MAX_BACKDATED_TERMINATION_DAYS` | Max days in past a lease termination may be backdated | `30` |
+| `ENABLE_MANUAL_JOBS` | Enable `POST /api/v1/leases/jobs/run` | `true` (dev), `false` (prod) |
 | `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` | Seeded ADMIN credentials | `admin@realestate-erp.local` / `ChangeMe123!Admin` |
 | `SEED_ADMIN_NAME` / `SEED_ADMIN_PHONE` | Seeded ADMIN profile | `"System Admin"` / `+10000000000` |
 | `SEED_DEMO_PASSWORD` | Password for seeded non-production demo users | `DemoPass123!Erp` |
@@ -111,14 +131,11 @@ All monetary values are stored as **integers in minor units** (never floating po
 ## Testing & Quality Checks
 
 ```bash
-# Lint & build
 npm run lint
 npm run build
-
-# Unit tests
 npm test
 
-# E2E tests (requires migrations applied to TEST_DATABASE_URL)
+# E2E tests (requires PostgreSQL running with migrations applied to TEST_DATABASE_URL)
 DATABASE_URL="$TEST_DATABASE_URL" npx prisma migrate deploy
 npm run test:e2e
 ```
@@ -134,46 +151,44 @@ All endpoints are prefixed with `/api/v1`. Every route requires a valid JWT unle
 | `GET` | `/health` | Public | API and database health check |
 | `POST` | `/users/invite` | `ADMIN`, `PROPERTY_MANAGER` (role-limited) | Create `PENDING` user, profile, hashed invitation, audit log |
 | `POST` | `/users/:id/resend-invitation` | `ADMIN`, `PROPERTY_MANAGER` (role-limited) | Revoke old tokens and send a fresh invitation |
-| `PATCH` | `/users/:id/status` | `ADMIN` | Disable/enable user (revokes sessions; blocks disabling `OWNER` with active properties) |
-| `POST` | `/auth/activate` | Public (throttled) | Activate invited account with token + password |
-| `POST` | `/auth/login` | Public (throttled) | Authenticate `ACTIVE` user; returns access token + refresh cookie |
-| `POST` | `/auth/refresh` | Public (cookie, throttled) | Rotate refresh token; reuse revokes all user sessions |
-| `POST` | `/auth/logout` | Authenticated | Revoke current refresh token and clear cookie |
-| `POST` | `/auth/forgot-password` | Public (throttled) | Request single-use reset link (generic response) |
-| `POST` | `/auth/reset-password` | Public (throttled) | Reset password and revoke all refresh tokens |
+| `PATCH` | `/users/:id/status` | `ADMIN` | Disable/enable user (blocks disabling `OWNER` with active properties) |
+| `POST` | `/auth/activate` | Public (throttled) | Activate invited account |
+| `POST` | `/auth/login` | Public (throttled) | Authenticate `ACTIVE` user; access token + refresh cookie |
+| `POST` | `/auth/refresh` | Public (cookie, throttled) | Rotate refresh token; reuse revokes all sessions |
+| `POST` | `/auth/logout` | Authenticated | Revoke current refresh token |
+| `POST` | `/auth/forgot-password` / `/auth/reset-password` | Public (throttled) | Single-use password reset flow |
 | `GET` | `/auth/me` | Authenticated | Current user profile and role |
 
 ### Phase 2 — Owners, Tenants, Properties, Units & Documents
 
 | Method | Path | Roles | Description |
 |---|---|---|---|
-| `POST` | `/owners` | `ADMIN`, `PROPERTY_MANAGER` | Create owner profile + invitation in one transaction |
-| `GET` | `/owners` | `ADMIN`, `PROPERTY_MANAGER`, `ACCOUNTANT`, `OWNER` (self) | Paginated/searchable owners list |
-| `GET` | `/owners/:id` | `ADMIN`, `PROPERTY_MANAGER`, `ACCOUNTANT`, `OWNER` (self) | Owner profile + active properties count |
-| `PATCH` | `/owners/:id` | `ADMIN`, `PROPERTY_MANAGER`, `OWNER` (self, no status change) | Update owner (409 on deactivate if active properties exist) |
-| `POST` | `/tenants` | `ADMIN`, `PROPERTY_MANAGER` | Create tenant profile + invitation in one transaction |
-| `GET` | `/tenants` | `ADMIN`, `PROPERTY_MANAGER`, `ACCOUNTANT`, `TENANT` (self) | Paginated/searchable tenants list (`screeningStatus` filter) |
-| `GET` | `/tenants/:id` | `ADMIN`, `PROPERTY_MANAGER`, `ACCOUNTANT`, `TENANT` (self) | Tenant profile with `leaseHistory: []` placeholder |
-| `PATCH` | `/tenants/:id` | `ADMIN`, `PROPERTY_MANAGER`, `TENANT` (self: `phone`/`emergencyContact` only) | Update tenant profile |
-| `POST` | `/properties` | `ADMIN`, `PROPERTY_MANAGER` | Create property |
-| `GET` | `/properties` | `ADMIN`, `PROPERTY_MANAGER`, `ACCOUNTANT`, `OWNER` (own) | Filtered, sorted, paginated properties list |
-| `GET` | `/properties/:id` | `ADMIN`, `PROPERTY_MANAGER`, `ACCOUNTANT`, `OWNER` (own) | Property details + unit counts by status + occupancy rate |
-| `PATCH` | `/properties/:id` | `ADMIN`, `PROPERTY_MANAGER` | Update property |
-| `DELETE` | `/properties/:id` | `ADMIN`, `PROPERTY_MANAGER` | Soft delete (409 if property has `OCCUPIED` units) |
-| `POST` | `/properties/:propertyId/units` | `ADMIN`, `PROPERTY_MANAGER` | Create unit (unique `unitNumber` among non-deleted units) |
-| `POST` | `/properties/:propertyId/units/bulk` | `ADMIN`, `PROPERTY_MANAGER` | Bulk-create up to 100 units atomically (all-or-nothing) |
-| `GET` | `/properties/:propertyId/units` | `ADMIN`, `PROPERTY_MANAGER`, `ACCOUNTANT`, `OWNER` (own) | Filtered (`status`, `bedrooms`, rent range), paginated units list |
-| `GET` | `/units/:id` | `ADMIN`, `PROPERTY_MANAGER`, `ACCOUNTANT`, `OWNER` (own) | Unit details |
-| `PATCH` | `/units/:id` | `ADMIN`, `PROPERTY_MANAGER` | Update unit (`VACANT <-> UNDER_MAINTENANCE` only; `OCCUPIED` reserved for leases) |
-| `DELETE` | `/units/:id` | `ADMIN`, `PROPERTY_MANAGER` | Soft delete (409 if `OCCUPIED`; frees `unitNumber` for reuse) |
-| `POST` | `/documents` | `ADMIN`, `PROPERTY_MANAGER` | Multipart upload (magic-byte verified, size-limited) |
-| `GET` | `/documents?entityType=&entityId=` | `ADMIN`, `PROPERTY_MANAGER`, `ACCOUNTANT`, `OWNER` (own), `TENANT` (own) | List document metadata for an entity |
-| `GET` | `/documents/:id/download` | `ADMIN`, `PROPERTY_MANAGER`, `ACCOUNTANT`, `OWNER` (own), `TENANT` (own) | Authenticated streaming download |
-| `DELETE` | `/documents/:id` | `ADMIN`, `PROPERTY_MANAGER` | Delete document metadata and stored file |
+| `POST` / `GET` / `GET :id` / `PATCH :id` | `/owners` | `ADMIN`, `PROPERTY_MANAGER`; `ACCOUNTANT` read-only; `OWNER` self | Owner CRUD + atomic invitation + active-property deactivation guard |
+| `GET` | `/owners/me/leases` | `OWNER` | Read-only leases on authenticated owner's properties |
+| `POST` / `GET` / `GET :id` / `PATCH :id` | `/tenants` | `ADMIN`, `PROPERTY_MANAGER`; `ACCOUNTANT` read-only; `TENANT` self (limited edit) | Tenant CRUD + atomic invitation + live `leaseHistory` |
+| `GET` | `/tenants/me/leases` | `TENANT` | Read-only leases belonging to authenticated tenant |
+| `POST` / `GET` / `GET :id` / `PATCH :id` / `DELETE :id` | `/properties` | `ADMIN`, `PROPERTY_MANAGER`; `ACCOUNTANT` read-only; `OWNER` own | Property CRUD, occupancy rate, soft delete (409 if occupied units) |
+| `POST` / `POST bulk` / `GET` | `/properties/:propertyId/units` | `ADMIN`, `PROPERTY_MANAGER`; `ACCOUNTANT` read-only; `OWNER` own | Unit creation (up to 100 bulk atomic) & filtered listing |
+| `GET` / `PATCH` / `DELETE` | `/units/:id` | `ADMIN`, `PROPERTY_MANAGER`; `ACCOUNTANT` read-only; `OWNER` own | Unit details (includes `currentLease`), updates, soft delete |
+| `POST` / `GET` / `GET :id/download` / `DELETE :id` | `/documents` | Staff manage; `ACCOUNTANT`/`OWNER`/`TENANT` read-only (scoped) | Secure multipart uploads & streaming downloads |
+
+### Phase 3 — Leases & Lifecycle
+
+| Method | Path | Roles | Description |
+|---|---|---|---|
+| `POST` | `/leases` | `ADMIN`, `PROPERTY_MANAGER` | Create a `DRAFT` lease |
+| `GET` | `/leases` | `ADMIN`, `PROPERTY_MANAGER`, `ACCOUNTANT`, `OWNER` (own), `TENANT` (own) | Filtered, sorted, paginated lease list |
+| `GET` | `/leases/:id` | `ADMIN`, `PROPERTY_MANAGER`, `ACCOUNTANT`, `OWNER` (own), `TENANT` (own) | Lease details with unit, property, tenant, deposit |
+| `PATCH` | `/leases/:id` | `ADMIN`, `PROPERTY_MANAGER` | `DRAFT`: all fields; `ACTIVE`/`EXPIRING`: `terms` only; final: 409 |
+| `DELETE` | `/leases/:id` | `ADMIN`, `PROPERTY_MANAGER` | Hard-delete `DRAFT` lease (audit snapshot retained) |
+| `POST` | `/leases/:id/activate` | `ADMIN`, `PROPERTY_MANAGER` | Activate lease, set unit `OCCUPIED`, create/carry deposit, email tenant |
+| `POST` | `/leases/:id/renew` | `ADMIN`, `PROPERTY_MANAGER` | Create renewal `DRAFT` starting `endDate + 1` (max 1 pending) |
+| `POST` | `/leases/:id/terminate` | `ADMIN`, `PROPERTY_MANAGER` | Terminate lease, settle deposit, vacate unit if unoccupied, cancel renewals |
+| `GET` | `/leases/:id/pdf` | `ADMIN`, `PROPERTY_MANAGER`, `ACCOUNTANT`, `OWNER` (own), `TENANT` (own) | Stream generated lease agreement PDF |
+| `POST` | `/leases/jobs/run` | `ADMIN` (disabled in prod) | Manually trigger daily lifecycle job (optional `{ date }`) |
 
 ## Security Notes
 
 - Cross-owner / cross-tenant access returns **`403 Forbidden`** consistently (matching Section 7.8 of the spec); missing or soft-deleted records return `404 Not Found`.
-- Raw invitation, password reset, and refresh tokens are stored as SHA-256 hashes only and never printed to logs.
-- `COOKIE_SECURE` defaults to `true` in production (`NODE_ENV=production`).
-- Disabling a user revokes all their refresh tokens and invalidates active access tokens immediately in `JwtStrategy`.
+- `VENDOR` and `APPLICANT` roles have no access to lease endpoints (`403 Forbidden`).
+- No invoices, payments, late fees, or accounting journal entries exist in Phase 3; `LeasesService.onLeaseActivated(tx, lease)` marks the extension point for Phase 4 (Billing).
