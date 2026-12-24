@@ -1,14 +1,16 @@
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { LeaseStatus, Role, UnitStatus, UserStatus } from '@prisma/client';
+import { DepositStatus, LeaseStatus, Role, UnitStatus, UserStatus } from '@prisma/client';
 import { AuditAction } from '../audit/audit.actions';
 import { AuditService } from '../audit/audit.service';
 import { AuthenticatedUser } from '../common';
 import { parseCalendarDate } from '../common/utils/date.util';
+import { MailService } from '../mail/mail.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { UnitsService } from '../units/units.service';
 import { LeasesService } from './leases.service';
 
-describe('LeasesService (CRUD)', () => {
+describe('LeasesService', () => {
   const manager: AuthenticatedUser = {
     id: 'mgr-1',
     email: 'manager@example.com',
@@ -31,13 +33,26 @@ describe('LeasesService (CRUD)', () => {
   };
 
   const txMock = {
-    lease: { create: jest.fn(), update: jest.fn(), delete: jest.fn() },
+    $queryRaw: jest.fn().mockResolvedValue([]),
+    lease: {
+      create: jest.fn(),
+      update: jest.fn(),
+      delete: jest.fn(),
+      findFirst: jest.fn(),
+      findUnique: jest.fn(),
+      findUniqueOrThrow: jest.fn(),
+    },
+    deposit: {
+      create: jest.fn(),
+      findUnique: jest.fn(),
+      update: jest.fn(),
+    },
   };
 
   const prismaMock = {
     unit: { findFirst: jest.fn() },
     tenant: { findFirst: jest.fn() },
-    lease: { findUnique: jest.fn(), findMany: jest.fn(), count: jest.fn() },
+    lease: { findUnique: jest.fn(), findFirst: jest.fn(), findMany: jest.fn(), count: jest.fn() },
     $transaction: jest.fn((fn: (tx: typeof txMock) => Promise<unknown>) => fn(txMock)),
   };
 
@@ -46,7 +61,20 @@ describe('LeasesService (CRUD)', () => {
   };
 
   const configMock = {
-    get: jest.fn().mockReturnValue({ timezone: 'UTC' }),
+    get: jest.fn((key: string) => {
+      if (key === 'app') return { timezone: 'UTC', locale: 'en-US' };
+      if (key === 'leases') return { maxFutureActivationDays: 7, maxBackdatedTerminationDays: 30 };
+      return undefined;
+    }),
+  };
+
+  const unitsMock = {
+    setOccupancyStatus: jest.fn().mockResolvedValue(undefined),
+  };
+
+  const mailMock = {
+    sendLeaseActivatedEmail: jest.fn().mockResolvedValue(true),
+    sendLeaseTerminatedEmail: jest.fn().mockResolvedValue(true),
   };
 
   let service: LeasesService;
@@ -57,6 +85,8 @@ describe('LeasesService (CRUD)', () => {
       prismaMock as unknown as PrismaService,
       auditMock as unknown as AuditService,
       configMock as unknown as ConfigService,
+      unitsMock as unknown as UnitsService,
+      mailMock as unknown as MailService,
     );
   });
 
@@ -150,5 +180,89 @@ describe('LeasesService (CRUD)', () => {
 
     await expect(service.findOne('l-1', tenantUser)).rejects.toThrow(ForbiddenException);
     await expect(service.findOne('l-1', ownerUser)).rejects.toThrow(ForbiddenException);
+  });
+
+  it('rejects activating a lease whose unit is UNDER_MAINTENANCE', async () => {
+    prismaMock.lease.findUnique.mockResolvedValue({ id: 'l-1', unitId: 'u-1' });
+    txMock.lease.findUnique.mockResolvedValue({
+      id: 'l-1',
+      unitId: 'u-1',
+      status: LeaseStatus.DRAFT,
+      startDate: parseCalendarDate('2027-01-01'),
+      endDate: parseCalendarDate('2027-12-31'),
+      unit: { id: 'u-1', status: UnitStatus.UNDER_MAINTENANCE, deletedAt: null },
+      tenant: { id: 't-1' },
+    });
+
+    await expect(
+      service.activate('l-1', manager, {}, new Date('2027-01-01T00:00:00Z')),
+    ).rejects.toThrow(BadRequestException);
+    expect(unitsMock.setOccupancyStatus).not.toHaveBeenCalled();
+  });
+
+  it('activates a DRAFT lease, sets unit OCCUPIED, creates HELD deposit, and emails tenant', async () => {
+    prismaMock.lease.findUnique.mockResolvedValue({ id: 'l-1', unitId: 'u-1' });
+    txMock.lease.findUnique.mockResolvedValue({
+      id: 'l-1',
+      unitId: 'u-1',
+      tenantId: 't-1',
+      status: LeaseStatus.DRAFT,
+      startDate: parseCalendarDate('2027-01-01'),
+      endDate: parseCalendarDate('2027-12-31'),
+      rentAmount: 150000,
+      depositAmount: 150000,
+      billingDay: 1,
+      currency: 'USD',
+      renewedFromLeaseId: null,
+      unit: { id: 'u-1', status: UnitStatus.VACANT, deletedAt: null },
+      tenant: { id: 't-1' },
+    });
+    txMock.lease.findFirst.mockResolvedValue(null);
+    txMock.deposit.create.mockResolvedValue({
+      id: 'dep-1',
+      amount: 150000,
+      status: DepositStatus.HELD,
+    });
+    txMock.lease.findUniqueOrThrow.mockResolvedValue({
+      id: 'l-1',
+      unitId: 'u-1',
+      tenantId: 't-1',
+      status: LeaseStatus.ACTIVE,
+      startDate: parseCalendarDate('2027-01-01'),
+      endDate: parseCalendarDate('2027-12-31'),
+      rentAmount: 150000,
+      depositAmount: 150000,
+      billingDay: 1,
+      currency: 'USD',
+      unit: { unitNumber: '101', property: { name: 'Oakwood' } },
+      tenant: { name: 'Maya', user: { email: 'maya@example.com' } },
+    });
+
+    const activated = await service.activate('l-1', manager, {}, new Date('2026-12-28T00:00:00Z'));
+
+    expect(activated.status).toBe(LeaseStatus.ACTIVE);
+    expect(txMock.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(unitsMock.setOccupancyStatus).toHaveBeenCalledWith(txMock, 'u-1', true, manager.id, {});
+    expect(txMock.deposit.create).toHaveBeenCalledWith({
+      data: { leaseId: 'l-1', amount: 150000, status: DepositStatus.HELD },
+    });
+    expect(mailMock.sendLeaseActivatedEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects activation if startDate is more than maxFutureActivationDays away', async () => {
+    prismaMock.lease.findUnique.mockResolvedValue({ id: 'l-1', unitId: 'u-1' });
+    txMock.lease.findUnique.mockResolvedValue({
+      id: 'l-1',
+      unitId: 'u-1',
+      status: LeaseStatus.DRAFT,
+      startDate: parseCalendarDate('2027-02-01'),
+      endDate: parseCalendarDate('2028-01-31'),
+      unit: { id: 'u-1', status: UnitStatus.VACANT, deletedAt: null },
+      tenant: { id: 't-1' },
+    });
+
+    await expect(
+      service.activate('l-1', manager, {}, new Date('2027-01-01T00:00:00Z')),
+    ).rejects.toThrow(BadRequestException);
   });
 });

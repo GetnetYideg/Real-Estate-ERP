@@ -82,18 +82,96 @@ export class MailService {
     });
   }
 
+  async sendLeaseActivatedEmail(params: {
+    to: string;
+    tenantName: string;
+    propertyName: string;
+    unitNumber: string;
+    startDate: string;
+    endDate: string;
+    rentFormatted: string;
+    billingDay: number;
+  }): Promise<boolean> {
+    const subject = `Lease Activated — ${params.propertyName} Unit ${params.unitNumber}`;
+    const text = [
+      `Hello ${params.tenantName},`,
+      '',
+      `Your lease for ${params.propertyName}, Unit ${params.unitNumber} is now ACTIVE.`,
+      `Term: ${params.startDate} to ${params.endDate}`,
+      `Monthly Rent: ${params.rentFormatted} (billing day: ${params.billingDay})`,
+      '',
+      'Thank you for leasing with us.',
+    ].join('\n');
+
+    return this.sendMail({
+      to: params.to,
+      subject,
+      text,
+      contextLabel: 'lease-activated',
+    });
+  }
+
+  async sendLeaseReminderEmail(params: {
+    to: string;
+    recipientName: string;
+    propertyName: string;
+    unitNumber: string;
+    endDate: string;
+    daysRemaining: number;
+  }): Promise<boolean> {
+    const subject = `Lease Renewal Reminder (${params.daysRemaining} days) — ${params.propertyName} Unit ${params.unitNumber}`;
+    const text = [
+      `Hello ${params.recipientName},`,
+      '',
+      `The lease for ${params.propertyName}, Unit ${params.unitNumber} is scheduled to end on ${params.endDate} (in ${params.daysRemaining} days).`,
+      'Please contact property management regarding renewal options.',
+    ].join('\n');
+
+    return this.sendMail({
+      to: params.to,
+      subject,
+      text,
+      contextLabel: `lease-reminder-${params.daysRemaining}d`,
+    });
+  }
+
+  async sendLeaseTerminatedEmail(params: {
+    to: string;
+    tenantName: string;
+    propertyName: string;
+    unitNumber: string;
+    terminationDate: string;
+    reason: string;
+    depositRefundFormatted: string;
+  }): Promise<boolean> {
+    const subject = `Lease Terminated — ${params.propertyName} Unit ${params.unitNumber}`;
+    const text = [
+      `Hello ${params.tenantName},`,
+      '',
+      `Your lease for ${params.propertyName}, Unit ${params.unitNumber} has been terminated effective ${params.terminationDate}.`,
+      `Reason: ${params.reason}`,
+      `Security Deposit Refund Amount: ${params.depositRefundFormatted}`,
+    ].join('\n');
+
+    return this.sendMail({
+      to: params.to,
+      subject,
+      text,
+      contextLabel: 'lease-terminated',
+    });
+  }
+
   private async sendMail(params: {
     to: string;
     subject: string;
     text: string;
     contextLabel: string;
-    maskedUrl: string;
+    maskedUrl?: string;
   }): Promise<boolean> {
     if (this.nodeEnv === 'development') {
-      // Never log raw tokens; view the full clickable link in MailHog UI.
-      this.logger.log(
-        `[DEV] Sending ${params.contextLabel} email to ${params.to} (link: ${params.maskedUrl})`,
-      );
+      // Never log raw tokens or personal data beyond non-sensitive context; inspect full email in MailHog.
+      const suffix = params.maskedUrl ? ` (link: ${params.maskedUrl})` : '';
+      this.logger.log(`[DEV] Sending ${params.contextLabel} email${suffix}`);
     }
 
     if (this.nodeEnv === 'test') {

@@ -107,4 +107,28 @@ export class LeasesController {
   ) {
     return this.leasesService.remove(id, requester, extractRequestMeta(req));
   }
+
+  @Post(':id/activate')
+  @Roles(Role.ADMIN, Role.PROPERTY_MANAGER)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Activate a DRAFT lease (sets unit OCCUPIED, creates/carries deposit, emails tenant)',
+  })
+  @ApiResponse({ status: 200, description: 'Lease activated' })
+  @ApiResponse({
+    status: 400,
+    description: 'Start date too far in future or unit UNDER_MAINTENANCE',
+  })
+  @ApiResponse({ status: 404, description: 'Lease not found' })
+  @ApiResponse({
+    status: 409,
+    description: 'Invalid transition or overlapping active/expiring lease',
+  })
+  async activate(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() requester: AuthenticatedUser,
+    @Req() req: Request,
+  ) {
+    return this.leasesService.activate(id, requester, extractRequestMeta(req));
+  }
 }

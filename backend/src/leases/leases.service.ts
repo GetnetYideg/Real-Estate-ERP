@@ -6,12 +6,13 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { LeaseStatus, Prisma, Role, UnitStatus } from '@prisma/client';
+import { DepositStatus, LeaseStatus, Prisma, Role, UnitStatus } from '@prisma/client';
 import { AuditAction } from '../audit/audit.actions';
 import { AuditService } from '../audit/audit.service';
 import {
   AuthenticatedUser,
   buildPaginatedResponse,
+  isPostgresExclusionViolation,
   PaginatedResponse,
   RequestMeta,
 } from '../common';
@@ -19,28 +20,40 @@ import {
   addDays,
   addMonths,
   formatCalendarDate,
+  formatMoneyMinorUnits,
   getTodayCalendarDate,
   parseCalendarDate,
 } from '../common/utils/date.util';
 import { AppConfig } from '../config/configuration';
+import { MailService } from '../mail/mail.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { UnitsService } from '../units/units.service';
 import { CreateLeaseDto } from './dto/create-lease.dto';
 import { ListLeasesQueryDto } from './dto/list-leases-query.dto';
 import { UpdateLeaseDto } from './dto/update-lease.dto';
-import { OCCUPYING_LEASE_STATUSES } from './lease-transitions';
+import { assertLeaseTransition, OCCUPYING_LEASE_STATUSES } from './lease-transitions';
 import { LEASE_SELECT, LeaseView } from './leases.select';
 
 @Injectable()
 export class LeasesService {
-  private readonly timezone: string;
+  protected readonly timezone: string;
+  protected readonly locale: string;
+  protected readonly maxFutureActivationDays: number;
+  protected readonly maxBackdatedTerminationDays: number;
 
   constructor(
-    private readonly prisma: PrismaService,
-    private readonly auditService: AuditService,
-    private readonly configService: ConfigService,
+    protected readonly prisma: PrismaService,
+    protected readonly auditService: AuditService,
+    protected readonly configService: ConfigService,
+    protected readonly unitsService: UnitsService,
+    protected readonly mailService: MailService,
   ) {
     const app = this.configService.get<AppConfig['app']>('app');
+    const leases = this.configService.get<AppConfig['leases']>('leases');
     this.timezone = app?.timezone ?? 'UTC';
+    this.locale = app?.locale ?? 'en-US';
+    this.maxFutureActivationDays = leases?.maxFutureActivationDays ?? 7;
+    this.maxBackdatedTerminationDays = leases?.maxBackdatedTerminationDays ?? 30;
   }
 
   async create(
@@ -392,6 +405,205 @@ export class LeasesService {
     });
 
     return { message: 'Draft lease deleted successfully.' };
+  }
+
+  async activate(
+    id: string,
+    requester: AuthenticatedUser,
+    meta: RequestMeta = {},
+    referenceNow?: Date,
+  ): Promise<LeaseView> {
+    const preview = await this.prisma.lease.findUnique({
+      where: { id },
+      select: { id: true, unitId: true },
+    });
+    if (!preview) {
+      throw new NotFoundException('Lease not found.');
+    }
+
+    const today = getTodayCalendarDate(this.timezone, referenceNow);
+    const maxStartDate = addDays(today, this.maxFutureActivationDays);
+
+    let activated: LeaseView;
+    try {
+      activated = await this.prisma.$transaction(async (tx) => {
+        await this.lockUnitForUpdate(tx, preview.unitId);
+
+        const lease = await tx.lease.findUnique({
+          where: { id },
+          include: { unit: true, tenant: true },
+        });
+        if (!lease) {
+          throw new NotFoundException('Lease not found.');
+        }
+
+        assertLeaseTransition(lease.status, LeaseStatus.ACTIVE);
+
+        if (lease.startDate.getTime() > maxStartDate.getTime()) {
+          throw new BadRequestException(
+            `Cannot activate a lease whose startDate is more than ${this.maxFutureActivationDays} days in the future.`,
+          );
+        }
+
+        if (lease.unit.deletedAt !== null) {
+          throw new NotFoundException('Associated unit no longer exists.');
+        }
+
+        if (lease.unit.status === UnitStatus.UNDER_MAINTENANCE) {
+          throw new BadRequestException(
+            'Cannot activate a lease for a unit currently UNDER_MAINTENANCE.',
+          );
+        }
+
+        await this.assertNoOverlappingLease(
+          tx,
+          lease.unitId,
+          lease.startDate,
+          lease.endDate,
+          lease.id,
+        );
+
+        await tx.lease.update({
+          where: { id: lease.id },
+          data: { status: LeaseStatus.ACTIVE },
+        });
+
+        await this.unitsService.setOccupancyStatus(tx, lease.unitId, true, requester.id, meta);
+
+        // Deposit handling: carry over existing deposit on renewal activation, else create HELD deposit.
+        const carriedDeposit = lease.renewedFromLeaseId
+          ? await tx.deposit.findUnique({ where: { leaseId: lease.renewedFromLeaseId } })
+          : null;
+
+        if (carriedDeposit) {
+          const previousAmount = carriedDeposit.amount;
+          await tx.deposit.update({
+            where: { id: carriedDeposit.id },
+            data: {
+              leaseId: lease.id,
+              carriedFromLeaseId: lease.renewedFromLeaseId,
+              amount: lease.depositAmount,
+              status: DepositStatus.HELD,
+              deductedAmount: 0,
+              refundedAmount: 0,
+              settledAt: null,
+            },
+          });
+
+          await this.auditService.log(
+            {
+              userId: requester.id,
+              action: AuditAction.DEPOSIT_CARRIED_OVER,
+              entity: 'Deposit',
+              entityId: carriedDeposit.id,
+              before: {
+                leaseId: lease.renewedFromLeaseId,
+                amount: previousAmount,
+                status: carriedDeposit.status,
+              },
+              after: {
+                leaseId: lease.id,
+                carriedFromLeaseId: lease.renewedFromLeaseId,
+                amount: lease.depositAmount,
+                delta: lease.depositAmount - previousAmount,
+                status: DepositStatus.HELD,
+              },
+              ipAddress: meta.ipAddress,
+              userAgent: meta.userAgent,
+            },
+            tx,
+          );
+        } else {
+          // TODO(Phase 4 - Billing): Optionally create as PENDING until deposit payment is confirmed.
+          const deposit = await tx.deposit.create({
+            data: {
+              leaseId: lease.id,
+              amount: lease.depositAmount,
+              status: DepositStatus.HELD,
+            },
+          });
+
+          await this.auditService.log(
+            {
+              userId: requester.id,
+              action: AuditAction.DEPOSIT_CREATED,
+              entity: 'Deposit',
+              entityId: deposit.id,
+              after: {
+                leaseId: lease.id,
+                amount: deposit.amount,
+                status: deposit.status,
+              },
+              ipAddress: meta.ipAddress,
+              userAgent: meta.userAgent,
+            },
+            tx,
+          );
+        }
+
+        const updated = await tx.lease.findUniqueOrThrow({
+          where: { id: lease.id },
+          select: LEASE_SELECT,
+        });
+
+        await this.auditService.log(
+          {
+            userId: requester.id,
+            action: AuditAction.LEASE_ACTIVATED,
+            entity: 'Lease',
+            entityId: updated.id,
+            before: { status: lease.status },
+            after: {
+              status: updated.status,
+              unitId: updated.unitId,
+              tenantId: updated.tenantId,
+              startDate: formatCalendarDate(updated.startDate),
+              endDate: formatCalendarDate(updated.endDate),
+            },
+            ipAddress: meta.ipAddress,
+            userAgent: meta.userAgent,
+          },
+          tx,
+        );
+
+        await this.onLeaseActivated(tx, updated);
+
+        return updated;
+      });
+    } catch (error) {
+      if (isPostgresExclusionViolation(error)) {
+        throw new ConflictException(
+          'Lease dates overlap an existing active or expiring lease for this unit.',
+        );
+      }
+      throw error;
+    }
+
+    await this.mailService.sendLeaseActivatedEmail({
+      to: activated.tenant.user.email,
+      tenantName: activated.tenant.name,
+      propertyName: activated.unit.property.name,
+      unitNumber: activated.unit.unitNumber,
+      startDate: formatCalendarDate(activated.startDate),
+      endDate: formatCalendarDate(activated.endDate),
+      rentFormatted: formatMoneyMinorUnits(activated.rentAmount, activated.currency, this.locale),
+      billingDay: activated.billingDay,
+    });
+
+    return activated;
+  }
+
+  /**
+   * Documented extension point for Phase 4 (Billing).
+   * TODO(Phase 4 - Billing): Trigger initial/scheduled rent invoice generation here
+   * using lease.rentAmount (integer minor units), lease.billingDay (1-28), lease.currency,
+   * and lease.deposit (for deposit tracking).
+   */
+  protected async onLeaseActivated(
+    _tx: Prisma.TransactionClient,
+    _lease: LeaseView,
+  ): Promise<void> {
+    await Promise.resolve();
   }
 
   protected validateLeaseTerm(startDate: Date, endDate: Date): void {
