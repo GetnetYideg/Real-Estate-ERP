@@ -52,6 +52,18 @@ export class OwnersController {
     return this.ownersService.findAll(query, requester);
   }
 
+  @Get('me/leases')
+  @Roles(Role.OWNER)
+  @ApiOperation({
+    summary: 'List leases on properties owned by the authenticated owner (read-only)',
+  })
+  @ApiResponse({ status: 200, description: 'Owner property leases' })
+  @ApiResponse({ status: 403, description: 'Forbidden' })
+  @ApiResponse({ status: 404, description: 'Owner profile not found' })
+  async findMyLeases(@CurrentUser() requester: AuthenticatedUser) {
+    return this.ownersService.findMyLeases(requester);
+  }
+
   @Get(':id')
   @Roles(Role.ADMIN, Role.PROPERTY_MANAGER, Role.ACCOUNTANT, Role.OWNER)
   @ApiOperation({ summary: 'Get owner profile details (OWNER can only view own profile)' })

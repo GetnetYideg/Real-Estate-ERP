@@ -21,6 +21,31 @@ import { CreateTenantDto } from './dto/create-tenant.dto';
 import { ListTenantsQueryDto } from './dto/list-tenants-query.dto';
 import { UpdateTenantDto } from './dto/update-tenant.dto';
 
+const LEASE_HISTORY_SELECT = {
+  id: true,
+  startDate: true,
+  endDate: true,
+  rentAmount: true,
+  depositAmount: true,
+  currency: true,
+  status: true,
+  unit: {
+    select: {
+      id: true,
+      unitNumber: true,
+      property: {
+        select: {
+          id: true,
+          name: true,
+          city: true,
+        },
+      },
+    },
+  },
+} satisfies Prisma.LeaseSelect;
+
+export type TenantLeaseSummary = Prisma.LeaseGetPayload<{ select: typeof LEASE_HISTORY_SELECT }>;
+
 const TENANT_SELECT = {
   id: true,
   userId: true,
@@ -41,13 +66,16 @@ const TENANT_SELECT = {
       status: true,
     },
   },
+  leases: {
+    select: LEASE_HISTORY_SELECT,
+    orderBy: { startDate: 'desc' },
+  },
 } satisfies Prisma.TenantSelect;
 
 type RawTenantView = Prisma.TenantGetPayload<{ select: typeof TENANT_SELECT }>;
 
-export interface TenantView extends RawTenantView {
-  // Placeholder populated once the Leases module arrives in Phase 3.
-  leaseHistory: never[];
+export interface TenantView extends Omit<RawTenantView, 'leases'> {
+  leaseHistory: TenantLeaseSummary[];
 }
 
 export interface CreateTenantResult {
@@ -231,6 +259,23 @@ export class TenantsService {
     return this.toTenantView(tenant);
   }
 
+  async findMyLeases(requester: AuthenticatedUser): Promise<TenantLeaseSummary[]> {
+    const tenant = await this.prisma.tenant.findFirst({
+      where: { userId: requester.id, deletedAt: null },
+      select: { id: true },
+    });
+
+    if (!tenant) {
+      throw new NotFoundException('Tenant profile not found.');
+    }
+
+    return this.prisma.lease.findMany({
+      where: { tenantId: tenant.id },
+      select: LEASE_HISTORY_SELECT,
+      orderBy: { startDate: 'desc' },
+    });
+  }
+
   async update(
     id: string,
     dto: UpdateTenantDto,
@@ -321,9 +366,10 @@ export class TenantsService {
   }
 
   private toTenantView(tenant: RawTenantView): TenantView {
+    const { leases, ...rest } = tenant;
     return {
-      ...tenant,
-      leaseHistory: [],
+      ...rest,
+      leaseHistory: leases ?? [],
     };
   }
 }

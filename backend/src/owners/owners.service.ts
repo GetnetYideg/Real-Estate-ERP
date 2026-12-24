@@ -228,6 +228,56 @@ export class OwnersService {
     return { ...owner, activePropertiesCount };
   }
 
+  async findMyLeases(requester: AuthenticatedUser) {
+    const owner = await this.prisma.owner.findFirst({
+      where: { userId: requester.id, deletedAt: null },
+      select: { id: true },
+    });
+
+    if (!owner) {
+      throw new NotFoundException('Owner profile not found.');
+    }
+
+    return this.prisma.lease.findMany({
+      where: {
+        unit: {
+          property: {
+            ownerId: owner.id,
+            deletedAt: null,
+          },
+        },
+      },
+      select: {
+        id: true,
+        startDate: true,
+        endDate: true,
+        rentAmount: true,
+        depositAmount: true,
+        billingDay: true,
+        currency: true,
+        status: true,
+        unit: {
+          select: {
+            id: true,
+            unitNumber: true,
+            property: {
+              select: { id: true, name: true, city: true },
+            },
+          },
+        },
+        tenant: {
+          select: {
+            id: true,
+            name: true,
+            phone: true,
+            user: { select: { email: true } },
+          },
+        },
+      },
+      orderBy: { startDate: 'desc' },
+    });
+  }
+
   async update(
     id: string,
     dto: UpdateOwnerDto,

@@ -5,7 +5,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma, Role, UnitStatus } from '@prisma/client';
+import { LeaseStatus, Prisma, Role, UnitStatus } from '@prisma/client';
 import { AuditAction } from '../audit/audit.actions';
 import { AuditService } from '../audit/audit.service';
 import {
@@ -48,6 +48,30 @@ const UNIT_SELECT = {
 } satisfies Prisma.UnitSelect;
 
 export type UnitView = Prisma.UnitGetPayload<{ select: typeof UNIT_SELECT }>;
+
+const CURRENT_LEASE_SELECT = {
+  id: true,
+  tenantId: true,
+  startDate: true,
+  endDate: true,
+  rentAmount: true,
+  currency: true,
+  status: true,
+  tenant: {
+    select: {
+      id: true,
+      name: true,
+    },
+  },
+} satisfies Prisma.LeaseSelect;
+
+export type UnitCurrentLeaseSummary = Prisma.LeaseGetPayload<{
+  select: typeof CURRENT_LEASE_SELECT;
+}>;
+
+export interface UnitDetailView extends UnitView {
+  currentLease: UnitCurrentLeaseSummary | null;
+}
 
 @Injectable()
 export class UnitsService {
@@ -275,7 +299,7 @@ export class UnitsService {
     return buildPaginatedResponse(data, total, query.page, query.limit);
   }
 
-  async findOne(id: string, requester: AuthenticatedUser): Promise<UnitView> {
+  async findOne(id: string, requester: AuthenticatedUser): Promise<UnitDetailView> {
     const unit = await this.prisma.unit.findFirst({
       where: { id, deletedAt: null, property: { deletedAt: null } },
       select: UNIT_SELECT,
@@ -289,7 +313,19 @@ export class UnitsService {
       throw new ForbiddenException('You do not have permission to access this unit.');
     }
 
-    return unit;
+    const currentLease = await this.prisma.lease.findFirst({
+      where: {
+        unitId: unit.id,
+        status: { in: [LeaseStatus.ACTIVE, LeaseStatus.EXPIRING] },
+      },
+      select: CURRENT_LEASE_SELECT,
+      orderBy: { startDate: 'desc' },
+    });
+
+    return {
+      ...unit,
+      currentLease,
+    };
   }
 
   async update(

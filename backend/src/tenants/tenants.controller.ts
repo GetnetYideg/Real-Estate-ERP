@@ -55,9 +55,19 @@ export class TenantsController {
     return this.tenantsService.findAll(query, requester);
   }
 
+  @Get('me/leases')
+  @Roles(Role.TENANT)
+  @ApiOperation({ summary: 'List leases belonging to the currently authenticated tenant' })
+  @ApiResponse({ status: 200, description: 'Tenant lease list' })
+  @ApiResponse({ status: 403, description: 'Forbidden' })
+  @ApiResponse({ status: 404, description: 'Tenant profile not found' })
+  async findMyLeases(@CurrentUser() requester: AuthenticatedUser) {
+    return this.tenantsService.findMyLeases(requester);
+  }
+
   @Get(':id')
   @Roles(Role.ADMIN, Role.PROPERTY_MANAGER, Role.ACCOUNTANT, Role.TENANT)
-  @ApiOperation({ summary: 'Get tenant profile details (includes leaseHistory placeholder)' })
+  @ApiOperation({ summary: 'Get tenant profile details (includes leaseHistory)' })
   @ApiResponse({ status: 200, description: 'Tenant details' })
   @ApiResponse({ status: 403, description: 'Forbidden' })
   @ApiResponse({ status: 404, description: 'Tenant not found' })
