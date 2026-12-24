@@ -64,6 +64,27 @@ enum DocumentCategory {
   OTHER
 }
 
+enum LeaseStatus {
+  DRAFT
+  ACTIVE
+  EXPIRING
+  EXPIRED
+  TERMINATED
+}
+
+enum DepositStatus {
+  PENDING
+  HELD
+  PARTIALLY_REFUNDED
+  REFUNDED
+  FORFEITED
+}
+
+enum LeaseReminderType {
+  EXPIRY_60
+  EXPIRY_30
+}
+
 model User {
   id           String     @id @default(uuid())
   email        String     @unique
@@ -82,6 +103,7 @@ model User {
   passwordResets     PasswordReset[]
   auditLogs          AuditLog[]
   uploadedDocuments  Document[]
+  createdLeases      Lease[]
   ownerProfile       Owner?
   tenantProfile      Tenant?
   vendorProfile      Vendor?
@@ -172,7 +194,8 @@ model Tenant {
   updatedAt        DateTime        @updatedAt @map("updated_at")
   deletedAt        DateTime?       @map("deleted_at")
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  leases Lease[]
 
   @@index([screeningStatus])
   @@index([deletedAt])
@@ -232,12 +255,101 @@ model Unit {
   deletedAt  DateTime?  @map("deleted_at")
 
   property Property @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+  leases   Lease[]
 
   @@index([propertyId])
   @@index([status])
   @@index([baseRent])
   @@index([deletedAt])
   @@map("units")
+}
+
+/// Note: PostgreSQL GiST exclusion constraint preventing overlapping ACTIVE or EXPIRING
+/// leases per unit is defined in the Phase 3 migration SQL:
+///   CREATE EXTENSION IF NOT EXISTS btree_gist;
+///   ALTER TABLE "leases"
+///   ADD CONSTRAINT "leases_no_overlapping_active_or_expiring"
+///   EXCLUDE USING gist ("unit_id" WITH =, daterange("start_date", "end_date", '[]') WITH &&)
+///   WHERE ("status" IN ('ACTIVE', 'EXPIRING'));
+model Lease {
+  id                 String      @id @default(uuid())
+  unitId             String      @map("unit_id")
+  tenantId           String      @map("tenant_id")
+  startDate          DateTime    @map("start_date") @db.Date
+  endDate            DateTime    @map("end_date") @db.Date
+  /// Money convention: integer minor units / cents (e.g., 185000 = 1850.00).
+  rentAmount         Int         @map("rent_amount")
+  depositAmount      Int         @map("deposit_amount")
+  billingDay         Int         @map("billing_day")
+  currency           String      @default("USD")
+  status             LeaseStatus @default(DRAFT)
+  terms              String?
+  renewedFromLeaseId String?     @map("renewed_from_lease_id")
+  terminatedAt       DateTime?   @map("terminated_at") @db.Date
+  terminationReason  String?     @map("termination_reason")
+  createdById        String?     @map("created_by_id")
+  createdAt          DateTime    @default(now()) @map("created_at")
+  updatedAt          DateTime    @updatedAt @map("updated_at")
+
+  unit             Unit            @relation(fields: [unitId], references: [id], onDelete: Restrict)
+  tenant           Tenant          @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  createdBy        User?           @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  renewedFromLease Lease?          @relation("LeaseRenewals", fields: [renewedFromLeaseId], references: [id], onDelete: SetNull)
+  renewals         Lease[]         @relation("LeaseRenewals")
+  deposit          Deposit?
+  reminders        LeaseReminder[]
+
+  @@index([unitId])
+  @@index([tenantId])
+  @@index([status])
+  @@index([endDate])
+  @@index([renewedFromLeaseId])
+  @@map("leases")
+}
+
+model Deposit {
+  id                 String        @id @default(uuid())
+  leaseId            String        @unique @map("lease_id")
+  carriedFromLeaseId String?       @map("carried_from_lease_id")
+  /// Money convention: integer minor units / cents.
+  amount             Int
+  status             DepositStatus @default(HELD)
+  deductedAmount     Int           @default(0) @map("deducted_amount")
+  refundedAmount     Int           @default(0) @map("refunded_amount")
+  settledAt          DateTime?     @map("settled_at")
+  createdAt          DateTime      @default(now()) @map("created_at")
+  updatedAt          DateTime      @updatedAt @map("updated_at")
+
+  lease      Lease              @relation(fields: [leaseId], references: [id], onDelete: Cascade)
+  deductions DepositDeduction[]
+
+  @@map("deposits")
+}
+
+model DepositDeduction {
+  id        String   @id @default(uuid())
+  depositId String   @map("deposit_id")
+  reason    String
+  /// Money convention: integer minor units / cents.
+  amount    Int
+  createdAt DateTime @default(now()) @map("created_at")
+
+  deposit Deposit @relation(fields: [depositId], references: [id], onDelete: Cascade)
+
+  @@index([depositId])
+  @@map("deposit_deductions")
+}
+
+model LeaseReminder {
+  id      String            @id @default(uuid())
+  leaseId String            @map("lease_id")
+  type    LeaseReminderType
+  sentAt  DateTime          @default(now()) @map("sent_at")
+
+  lease Lease @relation(fields: [leaseId], references: [id], onDelete: Cascade)
+
+  @@unique([leaseId, type])
+  @@map("lease_reminders")
 }
 
 model Document {

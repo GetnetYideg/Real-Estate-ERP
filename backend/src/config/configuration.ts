@@ -33,6 +33,16 @@ export interface AppConfig {
     path: string;
     maxUploadSizeBytes: number;
   };
+  app: {
+    companyName: string;
+    timezone: string;
+    locale: string;
+    enableManualJobs: boolean;
+  };
+  leases: {
+    maxFutureActivationDays: number;
+    maxBackdatedTerminationDays: number;
+  };
 }
 
 function parseBoolean(value: string | undefined, fallback: boolean): boolean {
@@ -93,6 +103,19 @@ export const configuration = (): AppConfig => {
     storage: {
       path: process.env.FILE_STORAGE_PATH ?? './uploads',
       maxUploadSizeBytes: parseNumber(process.env.MAX_UPLOAD_SIZE_BYTES, 10 * 1024 * 1024),
+    },
+    app: {
+      companyName: process.env.COMPANY_NAME ?? 'Real Estate Management ERP',
+      timezone: process.env.APP_TIMEZONE ?? 'UTC',
+      locale: process.env.APP_LOCALE ?? 'en-US',
+      enableManualJobs: parseBoolean(process.env.ENABLE_MANUAL_JOBS, !isProduction),
+    },
+    leases: {
+      maxFutureActivationDays: parseNumber(process.env.LEASE_MAX_FUTURE_ACTIVATION_DAYS, 7),
+      maxBackdatedTerminationDays: parseNumber(
+        process.env.LEASE_MAX_BACKDATED_TERMINATION_DAYS,
+        30,
+      ),
     },
   };
 };

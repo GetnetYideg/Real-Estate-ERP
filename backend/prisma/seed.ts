@@ -1,4 +1,6 @@
 import {
+  DepositStatus,
+  LeaseStatus,
   ManagementFeeType,
   PrismaClient,
   PropertyType,
@@ -618,6 +620,258 @@ async function seedDemoData(adminId: string): Promise<void> {
   for (const tenant of tenants) {
     await ensureDemoTenant(adminId, passwordHash, tenant);
   }
+
+  await seedDemoLeases(adminId);
+}
+
+function utcDateOffset(daysFromToday: number): Date {
+  const now = new Date();
+  const base = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  return new Date(base + daysFromToday * 86_400_000);
+}
+
+async function seedDemoLeases(adminId: string): Promise<void> {
+  const existingLeaseCount = await prisma.lease.count();
+  if (existingLeaseCount > 0) {
+    console.log(`Seed skipped: ${existingLeaseCount} lease(s) already exist.`);
+    return;
+  }
+
+  const findUnit = async (propertyName: string, unitNumber: string) => {
+    return prisma.unit.findFirst({
+      where: {
+        unitNumber,
+        deletedAt: null,
+        property: { name: propertyName, deletedAt: null },
+      },
+    });
+  };
+
+  const findTenant = async (email: string) => {
+    const user = await prisma.user.findUnique({
+      where: { email },
+      include: { tenantProfile: true },
+    });
+    return user?.tenantProfile ?? null;
+  };
+
+  const specs: Array<{
+    propertyName: string;
+    unitNumber: string;
+    tenantEmail: string;
+    startOffsetDays: number;
+    endOffsetDays: number;
+    rentAmount: number;
+    depositAmount: number;
+    billingDay: number;
+    status: LeaseStatus;
+    terms: string;
+    terminatedOffsetDays?: number;
+    terminationReason?: string;
+    deposit?: {
+      status: DepositStatus;
+      deductedAmount: number;
+      refundedAmount: number;
+      deductionReason?: string;
+    };
+  }> = [
+    {
+      propertyName: 'Oakwood Residences',
+      unitNumber: '101',
+      tenantEmail: 'tenant1@realestate-erp.local',
+      startOffsetDays: -180,
+      endOffsetDays: 185,
+      rentAmount: 145000,
+      depositAmount: 145000,
+      billingDay: 1,
+      status: LeaseStatus.ACTIVE,
+      terms: 'Standard 12-month residential lease. No smoking indoors.',
+      deposit: { status: DepositStatus.HELD, deductedAmount: 0, refundedAmount: 0 },
+    },
+    {
+      propertyName: 'Oakwood Residences',
+      unitNumber: '201',
+      tenantEmail: 'tenant2@realestate-erp.local',
+      startOffsetDays: -150,
+      endOffsetDays: 215,
+      rentAmount: 150000,
+      depositAmount: 150000,
+      billingDay: 1,
+      status: LeaseStatus.ACTIVE,
+      terms: 'Standard 12-month residential lease. Utilities billed separately.',
+      deposit: { status: DepositStatus.HELD, deductedAmount: 0, refundedAmount: 0 },
+    },
+    {
+      propertyName: 'Oakwood Residences',
+      unitNumber: '301',
+      tenantEmail: 'tenant3@realestate-erp.local',
+      startOffsetDays: -340,
+      endOffsetDays: 25,
+      rentAmount: 205000,
+      depositAmount: 205000,
+      billingDay: 5,
+      status: LeaseStatus.EXPIRING,
+      terms: 'Standard 12-month residential lease approaching renewal window.',
+      deposit: { status: DepositStatus.HELD, deductedAmount: 0, refundedAmount: 0 },
+    },
+    {
+      propertyName: 'Cedar Duplex Homes',
+      unitNumber: 'A',
+      tenantEmail: 'tenant4@realestate-erp.local',
+      startOffsetDays: -120,
+      endOffsetDays: 245,
+      rentAmount: 270000,
+      depositAmount: 270000,
+      billingDay: 1,
+      status: LeaseStatus.ACTIVE,
+      terms: 'Single-family duplex lease. Tenant maintains lawn care.',
+      deposit: { status: DepositStatus.HELD, deductedAmount: 0, refundedAmount: 0 },
+    },
+    {
+      propertyName: 'Mile High Plaza',
+      unitNumber: 'S-100',
+      tenantEmail: 'tenant1@realestate-erp.local',
+      startOffsetDays: -90,
+      endOffsetDays: 275,
+      rentAmount: 420000,
+      depositAmount: 840000,
+      billingDay: 1,
+      status: LeaseStatus.ACTIVE,
+      terms: 'Commercial retail suite lease. Operating hours 07:00-22:00.',
+      deposit: { status: DepositStatus.HELD, deductedAmount: 0, refundedAmount: 0 },
+    },
+    {
+      propertyName: 'Pinecrest Commons',
+      unitNumber: '2A',
+      tenantEmail: 'tenant2@realestate-erp.local',
+      startOffsetDays: 14,
+      endOffsetDays: 379,
+      rentAmount: 165000,
+      depositAmount: 165000,
+      billingDay: 1,
+      status: LeaseStatus.DRAFT,
+      terms: 'Pending final move-in inspection and signature.',
+    },
+    {
+      propertyName: 'Pinecrest Commons',
+      unitNumber: '3A',
+      tenantEmail: 'tenant4@realestate-erp.local',
+      startOffsetDays: -380,
+      endOffsetDays: -15,
+      rentAmount: 225000,
+      depositAmount: 225000,
+      billingDay: 1,
+      status: LeaseStatus.EXPIRED,
+      terms: 'Completed 12-month lease.',
+      deposit: { status: DepositStatus.REFUNDED, deductedAmount: 0, refundedAmount: 225000 },
+    },
+    {
+      propertyName: 'Pinecrest Commons',
+      unitNumber: 'R-01',
+      tenantEmail: 'tenant5@realestate-erp.local',
+      startOffsetDays: -240,
+      endOffsetDays: 125,
+      rentAmount: 320000,
+      depositAmount: 320000,
+      billingDay: 1,
+      status: LeaseStatus.TERMINATED,
+      terms: 'Early termination agreed mutually with minor wall repair deduction.',
+      terminatedOffsetDays: -10,
+      terminationReason: 'Tenant relocated out of state.',
+      deposit: {
+        status: DepositStatus.PARTIALLY_REFUNDED,
+        deductedAmount: 45000,
+        refundedAmount: 275000,
+        deductionReason: 'Interior wall repainting and deep cleaning',
+      },
+    },
+  ];
+
+  const occupiedUnitIds = new Set<string>();
+
+  await prisma.$transaction(async (tx) => {
+    for (const spec of specs) {
+      const unit = await findUnit(spec.propertyName, spec.unitNumber);
+      const tenant = await findTenant(spec.tenantEmail);
+      if (!unit || !tenant) {
+        continue;
+      }
+
+      const lease = await tx.lease.create({
+        data: {
+          unitId: unit.id,
+          tenantId: tenant.id,
+          startDate: utcDateOffset(spec.startOffsetDays),
+          endDate: utcDateOffset(spec.endOffsetDays),
+          rentAmount: spec.rentAmount,
+          depositAmount: spec.depositAmount,
+          billingDay: spec.billingDay,
+          currency: 'USD',
+          status: spec.status,
+          terms: spec.terms,
+          terminatedAt:
+            spec.terminatedOffsetDays !== undefined
+              ? utcDateOffset(spec.terminatedOffsetDays)
+              : null,
+          terminationReason: spec.terminationReason ?? null,
+          createdById: adminId,
+        },
+      });
+
+      if (spec.deposit) {
+        const isSettled =
+          spec.deposit.status === DepositStatus.REFUNDED ||
+          spec.deposit.status === DepositStatus.PARTIALLY_REFUNDED ||
+          spec.deposit.status === DepositStatus.FORFEITED;
+
+        const deposit = await tx.deposit.create({
+          data: {
+            leaseId: lease.id,
+            amount: spec.depositAmount,
+            status: spec.deposit.status,
+            deductedAmount: spec.deposit.deductedAmount,
+            refundedAmount: spec.deposit.refundedAmount,
+            settledAt: isSettled ? utcDateOffset(spec.terminatedOffsetDays ?? -10) : null,
+          },
+        });
+
+        if (spec.deposit.deductedAmount > 0 && spec.deposit.deductionReason) {
+          await tx.depositDeduction.create({
+            data: {
+              depositId: deposit.id,
+              reason: spec.deposit.deductionReason,
+              amount: spec.deposit.deductedAmount,
+            },
+          });
+        }
+      }
+
+      if (spec.status === LeaseStatus.ACTIVE || spec.status === LeaseStatus.EXPIRING) {
+        occupiedUnitIds.add(unit.id);
+      }
+    }
+
+    // Reconcile demo unit statuses so OCCUPIED strictly matches ACTIVE/EXPIRING leases.
+    const nonMaintenanceUnits = await tx.unit.findMany({
+      where: {
+        deletedAt: null,
+        status: { not: UnitStatus.UNDER_MAINTENANCE },
+      },
+      select: { id: true, status: true },
+    });
+
+    for (const unit of nonMaintenanceUnits) {
+      const targetStatus = occupiedUnitIds.has(unit.id) ? UnitStatus.OCCUPIED : UnitStatus.VACANT;
+      if (unit.status !== targetStatus) {
+        await tx.unit.update({
+          where: { id: unit.id },
+          data: { status: targetStatus },
+        });
+      }
+    }
+  });
+
+  console.log(`Seeded ${specs.length} demo leases and reconciled unit statuses.`);
 }
 
 async function main(): Promise<void> {
