@@ -20,6 +20,7 @@ import { extractRequestMeta } from '../common/utils/request.util';
 import { CreateLeaseDto } from './dto/create-lease.dto';
 import { ListLeasesQueryDto } from './dto/list-leases-query.dto';
 import { RenewLeaseDto } from './dto/renew-lease.dto';
+import { TerminateLeaseDto } from './dto/terminate-lease.dto';
 import { UpdateLeaseDto } from './dto/update-lease.dto';
 import { LeasesService } from './leases.service';
 
@@ -153,5 +154,25 @@ export class LeasesController {
     @Req() req: Request,
   ) {
     return this.leasesService.renew(id, dto, requester, extractRequestMeta(req));
+  }
+
+  @Post(':id/terminate')
+  @Roles(Role.ADMIN, Role.PROPERTY_MANAGER)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Terminate an ACTIVE/EXPIRING lease, settle deposit, vacate unit if unoccupied, and cancel pending renewals',
+  })
+  @ApiResponse({ status: 200, description: 'Lease terminated' })
+  @ApiResponse({ status: 400, description: 'Invalid terminationDate or deductions exceed deposit' })
+  @ApiResponse({ status: 404, description: 'Lease not found' })
+  @ApiResponse({ status: 409, description: 'Lease cannot be terminated from its current state' })
+  async terminate(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: TerminateLeaseDto,
+    @CurrentUser() requester: AuthenticatedUser,
+    @Req() req: Request,
+  ) {
+    return this.leasesService.terminate(id, dto, requester, extractRequestMeta(req));
   }
 }

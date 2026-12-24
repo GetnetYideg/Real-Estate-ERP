@@ -31,6 +31,7 @@ import { UnitsService } from '../units/units.service';
 import { CreateLeaseDto } from './dto/create-lease.dto';
 import { ListLeasesQueryDto } from './dto/list-leases-query.dto';
 import { RenewLeaseDto } from './dto/renew-lease.dto';
+import { TerminateLeaseDto } from './dto/terminate-lease.dto';
 import { UpdateLeaseDto } from './dto/update-lease.dto';
 import { assertLeaseTransition, OCCUPYING_LEASE_STATUSES } from './lease-transitions';
 import { LEASE_SELECT, LeaseView } from './leases.select';
@@ -673,6 +674,204 @@ export class LeasesService {
 
       return renewal;
     });
+  }
+
+  async terminate(
+    id: string,
+    dto: TerminateLeaseDto,
+    requester: AuthenticatedUser,
+    meta: RequestMeta = {},
+    referenceNow?: Date,
+  ): Promise<LeaseView> {
+    const preview = await this.prisma.lease.findUnique({
+      where: { id },
+      select: { id: true, unitId: true },
+    });
+    if (!preview) {
+      throw new NotFoundException('Lease not found.');
+    }
+
+    const terminationDate = parseCalendarDate(dto.terminationDate);
+    const today = getTodayCalendarDate(this.timezone, referenceNow);
+    const minTerminationDate = addDays(today, -this.maxBackdatedTerminationDays);
+
+    if (terminationDate.getTime() < minTerminationDate.getTime()) {
+      throw new BadRequestException(
+        `terminationDate cannot be more than ${this.maxBackdatedTerminationDays} days in the past.`,
+      );
+    }
+
+    const deductions = dto.depositDeductions ?? [];
+    const totalDeductions = deductions.reduce((sum, item) => sum + item.amount, 0);
+
+    let depositRefundAmount = 0;
+
+    const terminated = await this.prisma.$transaction(async (tx) => {
+      await this.lockUnitForUpdate(tx, preview.unitId);
+
+      const lease = await tx.lease.findUnique({
+        where: { id },
+        include: { deposit: true },
+      });
+      if (!lease) {
+        throw new NotFoundException('Lease not found.');
+      }
+
+      assertLeaseTransition(lease.status, LeaseStatus.TERMINATED);
+
+      if (terminationDate.getTime() < lease.startDate.getTime()) {
+        throw new BadRequestException('terminationDate cannot be before lease startDate.');
+      }
+
+      if (lease.deposit) {
+        if (totalDeductions > lease.deposit.amount) {
+          throw new BadRequestException(
+            `Total deposit deductions (${totalDeductions}) exceed the deposit amount (${lease.deposit.amount}).`,
+          );
+        }
+
+        const refundedAmount = lease.deposit.amount - totalDeductions;
+        depositRefundAmount = refundedAmount;
+        const depositStatus =
+          totalDeductions === 0
+            ? DepositStatus.REFUNDED
+            : refundedAmount === 0
+              ? DepositStatus.FORFEITED
+              : DepositStatus.PARTIALLY_REFUNDED;
+
+        await tx.deposit.update({
+          where: { id: lease.deposit.id },
+          data: {
+            deductedAmount: totalDeductions,
+            refundedAmount,
+            status: depositStatus,
+            settledAt: new Date(),
+          },
+        });
+
+        if (deductions.length > 0) {
+          await tx.depositDeduction.createMany({
+            data: deductions.map((item) => ({
+              depositId: lease.deposit!.id,
+              reason: item.reason,
+              amount: item.amount,
+            })),
+          });
+        }
+
+        // Record-only settlement; accounting/payout entries belong to Phase 6.
+        await this.auditService.log(
+          {
+            userId: requester.id,
+            action: AuditAction.DEPOSIT_SETTLED,
+            entity: 'Deposit',
+            entityId: lease.deposit.id,
+            before: { status: lease.deposit.status, amount: lease.deposit.amount },
+            after: {
+              status: depositStatus,
+              deductedAmount: totalDeductions,
+              refundedAmount,
+              deductionCount: deductions.length,
+            },
+            ipAddress: meta.ipAddress,
+            userAgent: meta.userAgent,
+          },
+          tx,
+        );
+      } else if (totalDeductions > 0) {
+        throw new BadRequestException('Cannot apply deductions: this lease has no deposit record.');
+      }
+
+      await tx.lease.update({
+        where: { id: lease.id },
+        data: {
+          status: LeaseStatus.TERMINATED,
+          terminatedAt: terminationDate,
+          terminationReason: dto.reason,
+        },
+      });
+
+      // Cancel any pending renewal DRAFT linked to this lease.
+      const pendingRenewals = await tx.lease.findMany({
+        where: {
+          renewedFromLeaseId: lease.id,
+          status: LeaseStatus.DRAFT,
+        },
+        select: { id: true },
+      });
+
+      for (const renewal of pendingRenewals) {
+        await tx.lease.delete({ where: { id: renewal.id } });
+        await this.auditService.log(
+          {
+            userId: requester.id,
+            action: AuditAction.LEASE_DELETED,
+            entity: 'Lease',
+            entityId: renewal.id,
+            before: { status: LeaseStatus.DRAFT, renewedFromLeaseId: lease.id },
+            after: { cancelledByTerminationOf: lease.id },
+            ipAddress: meta.ipAddress,
+            userAgent: meta.userAgent,
+          },
+          tx,
+        );
+      }
+
+      // Only vacate the unit if no other ACTIVE or EXPIRING lease remains on it.
+      const otherOccupying = await tx.lease.count({
+        where: {
+          unitId: lease.unitId,
+          id: { not: lease.id },
+          status: { in: [...OCCUPYING_LEASE_STATUSES] },
+        },
+      });
+
+      if (otherOccupying === 0) {
+        await this.unitsService.setOccupancyStatus(tx, lease.unitId, false, requester.id, meta);
+      }
+
+      const updated = await tx.lease.findUniqueOrThrow({
+        where: { id: lease.id },
+        select: LEASE_SELECT,
+      });
+
+      await this.auditService.log(
+        {
+          userId: requester.id,
+          action: AuditAction.LEASE_TERMINATED,
+          entity: 'Lease',
+          entityId: updated.id,
+          before: { status: lease.status },
+          after: {
+            status: LeaseStatus.TERMINATED,
+            terminatedAt: formatCalendarDate(terminationDate),
+            cancelledRenewals: pendingRenewals.length,
+            unitVacated: otherOccupying === 0,
+          },
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+        },
+        tx,
+      );
+
+      return updated;
+    });
+
+    await this.mailService.sendLeaseTerminatedEmail({
+      to: terminated.tenant.user.email,
+      tenantName: terminated.tenant.name,
+      propertyName: terminated.unit.property.name,
+      unitNumber: terminated.unit.unitNumber,
+      terminationDate: formatCalendarDate(terminationDate),
+      reason: dto.reason,
+      depositRefundFormatted: formatMoneyMinorUnits(
+        depositRefundAmount,
+        terminated.currency,
+        this.locale,
+      ),
+    });
+
+    return terminated;
   }
 
   /**

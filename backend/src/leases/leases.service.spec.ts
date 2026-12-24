@@ -39,13 +39,18 @@ describe('LeasesService', () => {
       update: jest.fn(),
       delete: jest.fn(),
       findFirst: jest.fn(),
+      findMany: jest.fn(),
       findUnique: jest.fn(),
       findUniqueOrThrow: jest.fn(),
+      count: jest.fn(),
     },
     deposit: {
       create: jest.fn(),
       findUnique: jest.fn(),
       update: jest.fn(),
+    },
+    depositDeduction: {
+      createMany: jest.fn(),
     },
   };
 
@@ -313,4 +318,96 @@ describe('LeasesService', () => {
       ConflictException,
     );
   });
+
+  it('rejects termination when deductions exceed deposit amount', async () => {
+    prismaMock.lease.findUnique.mockResolvedValue({ id: 'l-1', unitId: 'u-1' });
+    txMock.lease.findUnique.mockResolvedValue({
+      id: 'l-1',
+      unitId: 'u-1',
+      status: LeaseStatus.ACTIVE,
+      startDate: parseCalendarDate('2026-01-01'),
+      deposit: { id: 'dep-1', amount: 100000, status: DepositStatus.HELD },
+    });
+
+    await expect(
+      service.terminate(
+        'l-1',
+        {
+          terminationDate: '2027-01-10',
+          reason: 'Early exit',
+          depositDeductions: [{ reason: 'Damage', amount: 120000 }],
+        },
+        manager,
+        {},
+        new Date('2027-01-10T00:00:00Z'),
+      ),
+    ).rejects.toThrow(BadRequestException);
+    expect(txMock.deposit.update).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { deductions: [], expectedStatus: DepositStatus.REFUNDED, expectedRefund: 100000 },
+    {
+      deductions: [{ reason: 'Cleaning', amount: 25000 }],
+      expectedStatus: DepositStatus.PARTIALLY_REFUNDED,
+      expectedRefund: 75000,
+    },
+    {
+      deductions: [{ reason: 'Severe damage', amount: 100000 }],
+      expectedStatus: DepositStatus.FORFEITED,
+      expectedRefund: 0,
+    },
+  ])(
+    'settles deposit as $expectedStatus, cancels pending renewals, and vacates unit',
+    async ({ deductions, expectedStatus, expectedRefund }) => {
+      prismaMock.lease.findUnique.mockResolvedValue({ id: 'l-1', unitId: 'u-1' });
+      txMock.lease.findUnique.mockResolvedValue({
+        id: 'l-1',
+        unitId: 'u-1',
+        status: LeaseStatus.ACTIVE,
+        startDate: parseCalendarDate('2026-01-01'),
+        deposit: { id: 'dep-1', amount: 100000, status: DepositStatus.HELD },
+      });
+      txMock.lease.findMany.mockResolvedValue([{ id: 'l-renewal-draft' }]);
+      txMock.lease.count.mockResolvedValue(0);
+      txMock.lease.findUniqueOrThrow.mockResolvedValue({
+        id: 'l-1',
+        unitId: 'u-1',
+        status: LeaseStatus.TERMINATED,
+        currency: 'USD',
+        unit: { unitNumber: '101', property: { name: 'Oakwood' } },
+        tenant: { name: 'Maya', user: { email: 'maya@example.com' } },
+      });
+
+      await service.terminate(
+        'l-1',
+        {
+          terminationDate: '2027-01-10',
+          reason: 'Relocation',
+          depositDeductions: deductions,
+        },
+        manager,
+        {},
+        new Date('2027-01-10T00:00:00Z'),
+      );
+
+      expect(txMock.deposit.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            status: expectedStatus,
+            refundedAmount: expectedRefund,
+          }) as Record<string, unknown>,
+        }),
+      );
+      expect(txMock.lease.delete).toHaveBeenCalledWith({ where: { id: 'l-renewal-draft' } });
+      expect(unitsMock.setOccupancyStatus).toHaveBeenCalledWith(
+        txMock,
+        'u-1',
+        false,
+        manager.id,
+        {},
+      );
+      expect(mailMock.sendLeaseTerminatedEmail).toHaveBeenCalledTimes(1);
+    },
+  );
 });
