@@ -445,7 +445,7 @@ export class UnitsService {
     tx: Prisma.TransactionClient,
     unitId: string,
     occupied: boolean,
-    actorUserId: string,
+    actorUserId: string | null,
     meta: RequestMeta = {},
   ): Promise<void> {
     const unit = await tx.unit.findFirst({

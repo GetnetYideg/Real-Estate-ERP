@@ -20,15 +20,32 @@ import { extractRequestMeta } from '../common/utils/request.util';
 import { CreateLeaseDto } from './dto/create-lease.dto';
 import { ListLeasesQueryDto } from './dto/list-leases-query.dto';
 import { RenewLeaseDto } from './dto/renew-lease.dto';
+import { RunLeaseJobDto } from './dto/run-lease-job.dto';
 import { TerminateLeaseDto } from './dto/terminate-lease.dto';
 import { UpdateLeaseDto } from './dto/update-lease.dto';
+import { LeaseLifecycleService } from './lease-lifecycle.service';
 import { LeasesService } from './leases.service';
 
 @ApiTags('Leases')
 @ApiBearerAuth()
 @Controller('leases')
 export class LeasesController {
-  constructor(private readonly leasesService: LeasesService) {}
+  constructor(
+    private readonly leasesService: LeasesService,
+    private readonly leaseLifecycleService: LeaseLifecycleService,
+  ) {}
+
+  @Post('jobs/run')
+  @Roles(Role.ADMIN)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Manually trigger daily lease lifecycle job (ADMIN only; disabled in production)',
+  })
+  @ApiResponse({ status: 200, description: 'Lifecycle job summary' })
+  @ApiResponse({ status: 403, description: 'Forbidden or disabled in production' })
+  async runLifecycleJob(@Body() dto: RunLeaseJobDto) {
+    return this.leaseLifecycleService.runManual(dto.date);
+  }
 
   @Post()
   @Roles(Role.ADMIN, Role.PROPERTY_MANAGER)
