@@ -406,6 +406,36 @@ export class LeasesService {
     }
   }
 
+  protected async lockUnitForUpdate(tx: Prisma.TransactionClient, unitId: string): Promise<void> {
+    // Row-level lock prevents concurrent activations on the same unit from racing.
+    await tx.$queryRaw`SELECT id FROM "units" WHERE id = ${unitId} FOR UPDATE`;
+  }
+
+  async assertNoOverlappingLease(
+    tx: Prisma.TransactionClient,
+    unitId: string,
+    startDate: Date,
+    endDate: Date,
+    excludeLeaseId?: string,
+  ): Promise<void> {
+    const overlapping = await tx.lease.findFirst({
+      where: {
+        unitId,
+        id: excludeLeaseId ? { not: excludeLeaseId } : undefined,
+        status: { in: [...OCCUPYING_LEASE_STATUSES] },
+        startDate: { lte: endDate },
+        endDate: { gte: startDate },
+      },
+      select: { id: true, startDate: true, endDate: true, status: true },
+    });
+
+    if (overlapping) {
+      throw new ConflictException(
+        `Lease dates overlap an existing ${overlapping.status} lease (${formatCalendarDate(overlapping.startDate)} to ${formatCalendarDate(overlapping.endDate)}).`,
+      );
+    }
+  }
+
   protected assertLeaseReadAccess(lease: LeaseView, requester: AuthenticatedUser): void {
     if (
       requester.role === Role.ADMIN ||

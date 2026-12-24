@@ -54,6 +54,10 @@ export class AllExceptionsFilter implements ExceptionFilter {
         statusCode = HttpStatus.NOT_FOUND;
         error = 'Not Found';
         message = 'The requested record was not found.';
+      } else if (isPostgresExclusionViolation(exception)) {
+        statusCode = HttpStatus.CONFLICT;
+        error = 'Conflict';
+        message = 'The requested lease dates overlap an existing active or expiring lease.';
       } else {
         this.logger.error(`Prisma error ${exception.code} on ${request.method} ${request.url}`);
       }
@@ -88,4 +92,17 @@ export class AllExceptionsFilter implements ExceptionFilter {
 
     response.status(statusCode).json(body);
   }
+}
+
+export function isPostgresExclusionViolation(error: unknown): boolean {
+  if (!(error instanceof Prisma.PrismaClientKnownRequestError)) {
+    return false;
+  }
+  const metaCode = (error.meta as { code?: unknown } | undefined)?.code;
+  const msg = error.message ?? '';
+  return (
+    metaCode === '23P01' ||
+    msg.includes('23P01') ||
+    msg.includes('leases_no_overlapping_active_or_expiring')
+  );
 }

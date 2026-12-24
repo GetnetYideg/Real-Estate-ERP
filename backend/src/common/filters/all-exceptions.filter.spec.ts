@@ -1,4 +1,5 @@
 import { ArgumentsHost, BadRequestException, HttpStatus } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { AllExceptionsFilter, ErrorResponseBody } from './all-exceptions.filter';
 
 describe('AllExceptionsFilter', () => {
@@ -38,5 +39,18 @@ describe('AllExceptionsFilter', () => {
     expect(body.statusCode).toBe(500);
     expect(body.message).toBe('An unexpected error occurred.');
     expect(JSON.stringify(body)).not.toContain('secret');
+  });
+
+  it('maps PostgreSQL exclusion constraint violation (23P01) to 409 Conflict', () => {
+    const { host, status, json } = createHost('/api/v1/leases/123/activate');
+    const err = new Prisma.PrismaClientKnownRequestError(
+      'conflicting key value violates exclusion constraint "leases_no_overlapping_active_or_expiring"',
+      { code: 'P2010', clientVersion: '6.19.3', meta: { code: '23P01' } },
+    );
+
+    filter.catch(err, host);
+
+    expect(status).toHaveBeenCalledWith(HttpStatus.CONFLICT);
+    expect(json.mock.calls[0][0].message).toMatch(/overlap/i);
   });
 });
