@@ -11,10 +11,12 @@ import {
   Post,
   Query,
   Req,
+  Res,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
-import { Request } from 'express';
+import { Request, Response } from 'express';
+import { Readable } from 'stream';
 import { AuthenticatedUser, CurrentUser, Roles } from '../common';
 import { extractRequestMeta } from '../common/utils/request.util';
 import { CreateLeaseDto } from './dto/create-lease.dto';
@@ -24,6 +26,7 @@ import { RunLeaseJobDto } from './dto/run-lease-job.dto';
 import { TerminateLeaseDto } from './dto/terminate-lease.dto';
 import { UpdateLeaseDto } from './dto/update-lease.dto';
 import { LeaseLifecycleService } from './lease-lifecycle.service';
+import { LeasePdfService } from './lease-pdf.service';
 import { LeasesService } from './leases.service';
 
 @ApiTags('Leases')
@@ -33,6 +36,7 @@ export class LeasesController {
   constructor(
     private readonly leasesService: LeasesService,
     private readonly leaseLifecycleService: LeaseLifecycleService,
+    private readonly leasePdfService: LeasePdfService,
   ) {}
 
   @Post('jobs/run')
@@ -78,6 +82,28 @@ export class LeasesController {
   @ApiResponse({ status: 200, description: 'Paginated list of leases' })
   async findAll(@Query() query: ListLeasesQueryDto, @CurrentUser() requester: AuthenticatedUser) {
     return this.leasesService.findAll(query, requester);
+  }
+
+  @Get(':id/pdf')
+  @Roles(Role.ADMIN, Role.PROPERTY_MANAGER, Role.ACCOUNTANT, Role.OWNER, Role.TENANT)
+  @ApiOperation({ summary: 'Generate and stream the lease agreement PDF (ownership-checked)' })
+  @ApiResponse({ status: 200, description: 'PDF stream (application/pdf)' })
+  @ApiResponse({ status: 403, description: 'Forbidden' })
+  @ApiResponse({ status: 404, description: 'Lease not found' })
+  async downloadPdf(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() requester: AuthenticatedUser,
+    @Res() res: Response,
+  ): Promise<void> {
+    const lease = await this.leasesService.findOne(id, requester);
+    const pdfBuffer = await this.leasePdfService.generate(lease);
+    const safeId = lease.id.slice(0, 8);
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="lease-${safeId}.pdf"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Length', String(pdfBuffer.length));
+    Readable.from(pdfBuffer).pipe(res);
   }
 
   @Get(':id')
