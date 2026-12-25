@@ -90,6 +90,9 @@ describe('Phase 3 Lease Management (e2e)', () => {
     sendLeaseActivatedEmail: jest.fn().mockResolvedValue(true),
     sendLeaseReminderEmail: jest.fn().mockResolvedValue(true),
     sendLeaseTerminatedEmail: jest.fn().mockResolvedValue(true),
+    sendInvoiceIssuedEmail: jest.fn().mockResolvedValue(true),
+    sendOverdueNoticeEmail: jest.fn().mockResolvedValue(true),
+    sendPaymentReceiptEmail: jest.fn().mockResolvedValue(true),
   };
 
   let adminToken: string;
@@ -153,6 +156,11 @@ describe('Phase 3 Lease Management (e2e)', () => {
     lifecycleService = app.get(LeaseLifecycleService);
 
     await prisma.document.deleteMany();
+    await prisma.tenantCreditApplication.deleteMany();
+    await prisma.tenantCredit.deleteMany();
+    await prisma.payment.deleteMany();
+    await prisma.invoiceLine.deleteMany();
+    await prisma.invoice.deleteMany();
     await prisma.leaseReminder.deleteMany();
     await prisma.depositDeduction.deleteMany();
     await prisma.deposit.deleteMany();
@@ -589,6 +597,21 @@ describe('Phase 3 Lease Management (e2e)', () => {
       .post(`/api/v1/leases/${termLeaseId}/activate`)
       .set('Authorization', `Bearer ${managerToken}`)
       .expect(200);
+
+    // Phase 4: non-renewal activation creates a PENDING deposit + DEPOSIT invoice.
+    // Pay the deposit invoice so the deposit becomes HELD before testing deductions.
+    const depositInvoice = await prisma.invoice.findFirstOrThrow({
+      where: { leaseId: termLeaseId, type: 'DEPOSIT' },
+    });
+    await request(app.getHttpServer())
+      .post(`/api/v1/invoices/${depositInvoice.id}/payments`)
+      .set('Authorization', `Bearer ${accountantToken}`)
+      .send({
+        amount: 150000,
+        method: 'BANK_TRANSFER',
+        paidAt: todayStr,
+      })
+      .expect(201);
 
     const pendingRenewal = await request(app.getHttpServer())
       .post(`/api/v1/leases/${termLeaseId}/renew`)
