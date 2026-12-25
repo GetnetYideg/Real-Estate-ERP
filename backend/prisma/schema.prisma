@@ -85,6 +85,45 @@ enum LeaseReminderType {
   EXPIRY_30
 }
 
+enum LateFeeType {
+  FLAT
+  PERCENTAGE
+}
+
+enum InvoiceStatus {
+  ISSUED
+  PARTIALLY_PAID
+  PAID
+  OVERDUE
+  VOID
+}
+
+enum InvoiceType {
+  RENT
+  DEPOSIT
+  OTHER
+}
+
+enum InvoiceLineType {
+  RENT
+  LATE_FEE
+  PRORATION
+  ADJUSTMENT
+}
+
+enum PaymentMethod {
+  CASH
+  BANK_TRANSFER
+  CARD
+  MOBILE_MONEY
+  OTHER
+}
+
+enum PaymentStatus {
+  COMPLETED
+  REVERSED
+}
+
 model User {
   id           String     @id @default(uuid())
   email        String     @unique
@@ -104,6 +143,7 @@ model User {
   auditLogs          AuditLog[]
   uploadedDocuments  Document[]
   createdLeases      Lease[]
+  recordedPayments   Payment[]
   ownerProfile       Owner?
   tenantProfile      Tenant?
   vendorProfile      Vendor?
@@ -194,8 +234,10 @@ model Tenant {
   updatedAt        DateTime        @updatedAt @map("updated_at")
   deletedAt        DateTime?       @map("deleted_at")
 
-  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
-  leases Lease[]
+  user     User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  leases   Lease[]
+  payments Payment[]
+  credits  TenantCredit[]
 
   @@index([screeningStatus])
   @@index([deletedAt])
@@ -298,6 +340,7 @@ model Lease {
   renewals         Lease[]         @relation("LeaseRenewals")
   deposit          Deposit?
   reminders        LeaseReminder[]
+  invoices         Invoice[]
 
   @@index([unitId])
   @@index([tenantId])
@@ -313,7 +356,8 @@ model Deposit {
   carriedFromLeaseId String?       @map("carried_from_lease_id")
   /// Money convention: integer minor units / cents.
   amount             Int
-  status             DepositStatus @default(HELD)
+  status             DepositStatus @default(PENDING)
+  paidAt             DateTime?     @map("paid_at")
   deductedAmount     Int           @default(0) @map("deducted_amount")
   refundedAmount     Int           @default(0) @map("refunded_amount")
   settledAt          DateTime?     @map("settled_at")
@@ -350,6 +394,148 @@ model LeaseReminder {
 
   @@unique([leaseId, type])
   @@map("lease_reminders")
+}
+
+model BillingSettings {
+  id                       String      @id @default("default")
+  gracePeriodDays          Int         @default(5) @map("grace_period_days")
+  lateFeeType              LateFeeType @default(FLAT) @map("late_fee_type")
+  /// Money convention: integer cents when FLAT; basis points 0..10000 when PERCENTAGE (e.g., 500 = 5.00%).
+  lateFeeValue             Int         @default(5000) @map("late_fee_value")
+  /// Optional maximum late fee cap in integer cents.
+  lateFeeCap               Int?        @map("late_fee_cap")
+  invoiceLeadDays          Int         @default(5) @map("invoice_lead_days")
+  currency                 String      @default("USD")
+  invoiceNumberPrefix      String      @default("INV") @map("invoice_number_prefix")
+  receiptNumberPrefix      String      @default("RCP") @map("receipt_number_prefix")
+  exemptDepositFromLateFee Boolean     @default(true) @map("exempt_deposit_from_late_fee")
+  overpaymentAsCredit      Boolean     @default(true) @map("overpayment_as_credit")
+  createdAt                DateTime    @default(now()) @map("created_at")
+  updatedAt                DateTime    @updatedAt @map("updated_at")
+
+  @@map("billing_settings")
+}
+
+/// Note: PostgreSQL sequences "invoice_number_seq" and "receipt_number_seq" are
+/// defined in the Phase 4 migration SQL for concurrency-safe, gap-tolerant numbering.
+model Invoice {
+  id                  String        @id @default(uuid())
+  invoiceNumber       String        @unique @map("invoice_number")
+  leaseId             String        @map("lease_id")
+  periodStart         DateTime      @map("period_start") @db.Date
+  periodEnd           DateTime      @map("period_end") @db.Date
+  issueDate           DateTime      @map("issue_date") @db.Date
+  dueDate             DateTime      @map("due_date") @db.Date
+  /// Money convention: integer minor units / cents.
+  amount              Int
+  lateFeeAmount       Int           @default(0) @map("late_fee_amount")
+  totalAmount         Int           @map("total_amount")
+  paidAmount          Int           @default(0) @map("paid_amount")
+  balance             Int
+  status              InvoiceStatus @default(ISSUED)
+  type                InvoiceType   @default(RENT)
+  notes               String?
+  lateFeeAppliedAt    DateTime?     @map("late_fee_applied_at")
+  lateFeeWaivedAt     DateTime?     @map("late_fee_waived_at")
+  lateFeeWaiveReason  String?       @map("late_fee_waive_reason")
+  overdueNoticeSentAt DateTime?     @map("overdue_notice_sent_at")
+  voidedAt            DateTime?     @map("voided_at")
+  voidReason          String?       @map("void_reason")
+  createdAt           DateTime      @default(now()) @map("created_at")
+  updatedAt           DateTime      @updatedAt @map("updated_at")
+
+  lease              Lease                     @relation(fields: [leaseId], references: [id], onDelete: Restrict)
+  lines              InvoiceLine[]
+  payments           Payment[]
+  creditApplications TenantCreditApplication[]
+
+  @@unique([leaseId, periodStart, type])
+  @@index([leaseId])
+  @@index([status])
+  @@index([dueDate])
+  @@index([type])
+  @@map("invoices")
+}
+
+model InvoiceLine {
+  id          String          @id @default(uuid())
+  invoiceId   String          @map("invoice_id")
+  description String
+  /// Money convention: integer minor units / cents.
+  amount      Int
+  type        InvoiceLineType
+  createdAt   DateTime        @default(now()) @map("created_at")
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([invoiceId])
+  @@map("invoice_lines")
+}
+
+model Payment {
+  id             String        @id @default(uuid())
+  invoiceId      String        @map("invoice_id")
+  tenantId       String        @map("tenant_id")
+  /// Money convention: integer minor units / cents.
+  amount         Int
+  method         PaymentMethod
+  reference      String?
+  paidAt         DateTime      @map("paid_at") @db.Date
+  receiptNumber  String        @unique @map("receipt_number")
+  recordedById   String?       @map("recorded_by_id")
+  status         PaymentStatus @default(COMPLETED)
+  reversedAt     DateTime?     @map("reversed_at")
+  reversalReason String?       @map("reversal_reason")
+  createdAt      DateTime      @default(now()) @map("created_at")
+  updatedAt      DateTime      @updatedAt @map("updated_at")
+
+  invoice       Invoice        @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  tenant        Tenant         @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  recordedBy    User?          @relation(fields: [recordedById], references: [id], onDelete: SetNull)
+  sourceCredits TenantCredit[]
+
+  @@index([invoiceId])
+  @@index([paidAt])
+  @@index([tenantId])
+  @@index([status])
+  @@map("payments")
+}
+
+model TenantCredit {
+  id              String    @id @default(uuid())
+  tenantId        String    @map("tenant_id")
+  /// Money convention: integer minor units / cents.
+  amount          Int
+  sourcePaymentId String?   @map("source_payment_id")
+  usedAmount      Int       @default(0) @map("used_amount")
+  revokedAt       DateTime? @map("revoked_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  tenant        Tenant                    @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  sourcePayment Payment?                  @relation(fields: [sourcePaymentId], references: [id], onDelete: SetNull)
+  applications  TenantCreditApplication[]
+
+  @@index([tenantId])
+  @@index([sourcePaymentId])
+  @@map("tenant_credits")
+}
+
+model TenantCreditApplication {
+  id         String    @id @default(uuid())
+  creditId   String    @map("credit_id")
+  invoiceId  String    @map("invoice_id")
+  /// Money convention: integer minor units / cents.
+  amount     Int
+  reversedAt DateTime? @map("reversed_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  credit  TenantCredit @relation(fields: [creditId], references: [id], onDelete: Restrict)
+  invoice Invoice      @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+
+  @@index([creditId])
+  @@index([invoiceId])
+  @@map("tenant_credit_applications")
 }
 
 model Document {

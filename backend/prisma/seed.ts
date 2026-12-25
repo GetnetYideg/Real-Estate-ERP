@@ -1,7 +1,13 @@
 import {
   DepositStatus,
+  InvoiceLineType,
+  InvoiceStatus,
+  InvoiceType,
+  LateFeeType,
   LeaseStatus,
   ManagementFeeType,
+  PaymentMethod,
+  PaymentStatus,
   PrismaClient,
   PropertyType,
   Role,
@@ -874,9 +880,262 @@ async function seedDemoLeases(adminId: string): Promise<void> {
   console.log(`Seeded ${specs.length} demo leases and reconciled unit statuses.`);
 }
 
+async function seedDemoBilling(adminId: string): Promise<void> {
+  await prisma.billingSettings.upsert({
+    where: { id: 'default' },
+    update: {},
+    create: {
+      id: 'default',
+      gracePeriodDays: 5,
+      lateFeeType: LateFeeType.FLAT,
+      lateFeeValue: 5000, // $50.00
+      lateFeeCap: 15000, // $150.00
+      invoiceLeadDays: 5,
+      currency: 'USD',
+      invoiceNumberPrefix: 'INV',
+      receiptNumberPrefix: 'RCP',
+      exemptDepositFromLateFee: true,
+      overpaymentAsCredit: true,
+    },
+  });
+
+  const existingInvoices = await prisma.invoice.count();
+  if (existingInvoices > 0) {
+    console.log(`Seed skipped: ${existingInvoices} invoice(s) already exist.`);
+    return;
+  }
+
+  const activeLeases = await prisma.lease.findMany({
+    where: { status: { in: [LeaseStatus.ACTIVE, LeaseStatus.EXPIRING] } },
+    orderBy: { startDate: 'asc' },
+    include: { deposit: true },
+  });
+
+  if (activeLeases.length === 0) {
+    return;
+  }
+
+  const now = new Date();
+  const monthStart = (offsetMonths: number) =>
+    new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offsetMonths, 1));
+  const monthEnd = (offsetMonths: number) =>
+    new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offsetMonths + 1, 0));
+  const year = now.getUTCFullYear();
+
+  let invSeq = 1;
+  let rcpSeq = 1;
+  const nextInv = () => `INV-${year}-${String(invSeq++).padStart(6, '0')}`;
+  const nextRcp = () => `RCP-${year}-${String(rcpSeq++).padStart(6, '0')}`;
+
+  await prisma.$transaction(async (tx) => {
+    // Lease 0: 2 months ago PAID, 1 month ago PAID, current month ISSUED
+    const l0 = activeLeases[0];
+    if (l0) {
+      if (l0.deposit) {
+        await tx.deposit.update({
+          where: { id: l0.deposit.id },
+          data: { status: DepositStatus.HELD, paidAt: utcDateOffset(-170) },
+        });
+      }
+      for (const offset of [-2, -1]) {
+        const inv = await tx.invoice.create({
+          data: {
+            invoiceNumber: nextInv(),
+            leaseId: l0.id,
+            periodStart: monthStart(offset),
+            periodEnd: monthEnd(offset),
+            issueDate: monthStart(offset),
+            dueDate: monthStart(offset),
+            amount: l0.rentAmount,
+            lateFeeAmount: 0,
+            totalAmount: l0.rentAmount,
+            paidAmount: l0.rentAmount,
+            balance: 0,
+            status: InvoiceStatus.PAID,
+            type: InvoiceType.RENT,
+            lines: {
+              create: {
+                description: 'Monthly rent',
+                amount: l0.rentAmount,
+                type: InvoiceLineType.RENT,
+              },
+            },
+          },
+        });
+        await tx.payment.create({
+          data: {
+            invoiceId: inv.id,
+            tenantId: l0.tenantId,
+            amount: l0.rentAmount,
+            method: PaymentMethod.BANK_TRANSFER,
+            reference: `DEMO-TXN-${inv.invoiceNumber}`,
+            paidAt: monthStart(offset),
+            receiptNumber: nextRcp(),
+            recordedById: adminId,
+            status: PaymentStatus.COMPLETED,
+          },
+        });
+      }
+
+      // Issued invoice for current month (unpaid, upcoming/current)
+      await tx.invoice.create({
+        data: {
+          invoiceNumber: nextInv(),
+          leaseId: l0.id,
+          periodStart: monthStart(0),
+          periodEnd: monthEnd(0),
+          issueDate: monthStart(0),
+          dueDate: utcDateOffset(10),
+          amount: l0.rentAmount,
+          lateFeeAmount: 0,
+          totalAmount: l0.rentAmount,
+          paidAmount: 0,
+          balance: l0.rentAmount,
+          status: InvoiceStatus.ISSUED,
+          type: InvoiceType.RENT,
+          lines: {
+            create: {
+              description: 'Monthly rent',
+              amount: l0.rentAmount,
+              type: InvoiceLineType.RENT,
+            },
+          },
+        },
+      });
+    }
+
+    // Lease 1: 1 month ago PARTIALLY_PAID, plus one VOID invoice
+    const l1 = activeLeases[1];
+    if (l1) {
+      const partialPaid = Math.floor(l1.rentAmount / 2);
+      const partialInv = await tx.invoice.create({
+        data: {
+          invoiceNumber: nextInv(),
+          leaseId: l1.id,
+          periodStart: monthStart(-1),
+          periodEnd: monthEnd(-1),
+          issueDate: monthStart(-1),
+          dueDate: monthStart(-1),
+          amount: l1.rentAmount,
+          lateFeeAmount: 0,
+          totalAmount: l1.rentAmount,
+          paidAmount: partialPaid,
+          balance: l1.rentAmount - partialPaid,
+          status: InvoiceStatus.PARTIALLY_PAID,
+          type: InvoiceType.RENT,
+          lines: {
+            create: {
+              description: 'Monthly rent',
+              amount: l1.rentAmount,
+              type: InvoiceLineType.RENT,
+            },
+          },
+        },
+      });
+      await tx.payment.create({
+        data: {
+          invoiceId: partialInv.id,
+          tenantId: l1.tenantId,
+          amount: partialPaid,
+          method: PaymentMethod.CARD,
+          reference: `DEMO-PARTIAL-${partialInv.invoiceNumber}`,
+          paidAt: utcDateOffset(-15),
+          receiptNumber: nextRcp(),
+          recordedById: adminId,
+          status: PaymentStatus.COMPLETED,
+        },
+      });
+
+      // One voided invoice
+      await tx.invoice.create({
+        data: {
+          invoiceNumber: nextInv(),
+          leaseId: l1.id,
+          periodStart: monthStart(-2),
+          periodEnd: monthEnd(-2),
+          issueDate: monthStart(-2),
+          dueDate: monthStart(-2),
+          amount: l1.rentAmount,
+          lateFeeAmount: 0,
+          totalAmount: l1.rentAmount,
+          paidAmount: 0,
+          balance: 0,
+          status: InvoiceStatus.VOID,
+          type: InvoiceType.OTHER,
+          notes: 'Duplicate adjustment invoice',
+          voidedAt: utcDateOffset(-40),
+          voidReason: 'Created in error during migration.',
+          lines: {
+            create: {
+              description: 'Adjustment (voided)',
+              amount: l1.rentAmount,
+              type: InvoiceLineType.ADJUSTMENT,
+            },
+          },
+        },
+      });
+
+      // Tenant credit balance from an earlier overpayment
+      await tx.tenantCredit.create({
+        data: {
+          tenantId: l1.tenantId,
+          amount: 25000, // $250.00 available credit
+          usedAmount: 0,
+        },
+      });
+    }
+
+    // Lease 2: OVERDUE invoice with a $50.00 flat late fee
+    const l2 = activeLeases[2];
+    if (l2) {
+      const lateFee = 5000;
+      await tx.invoice.create({
+        data: {
+          invoiceNumber: nextInv(),
+          leaseId: l2.id,
+          periodStart: monthStart(-1),
+          periodEnd: monthEnd(-1),
+          issueDate: monthStart(-1),
+          dueDate: utcDateOffset(-25),
+          amount: l2.rentAmount,
+          lateFeeAmount: lateFee,
+          totalAmount: l2.rentAmount + lateFee,
+          paidAmount: 0,
+          balance: l2.rentAmount + lateFee,
+          status: InvoiceStatus.OVERDUE,
+          type: InvoiceType.RENT,
+          lateFeeAppliedAt: utcDateOffset(-19),
+          overdueNoticeSentAt: utcDateOffset(-19),
+          lines: {
+            create: [
+              {
+                description: 'Monthly rent',
+                amount: l2.rentAmount,
+                type: InvoiceLineType.RENT,
+              },
+              {
+                description: 'Late fee (flat)',
+                amount: lateFee,
+                type: InvoiceLineType.LATE_FEE,
+              },
+            ],
+          },
+        },
+      });
+    }
+
+    // Advance Postgres sequences past the seeded demo numbers so runtime inserts never collide.
+    await tx.$executeRawUnsafe(`SELECT setval('invoice_number_seq', ${invSeq}, false)`);
+    await tx.$executeRawUnsafe(`SELECT setval('receipt_number_seq', ${rcpSeq}, false)`);
+  });
+
+  console.log('Seeded BillingSettings, demo invoices (all statuses), payments, and tenant credit.');
+}
+
 async function main(): Promise<void> {
   const adminId = await ensureAdmin();
   await seedDemoData(adminId);
+  await seedDemoBilling(adminId);
 }
 
 main()
