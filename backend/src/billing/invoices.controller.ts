@@ -14,10 +14,12 @@ import { Role } from '@prisma/client';
 import { Request } from 'express';
 import { AuthenticatedUser, CurrentUser, Roles } from '../common';
 import { extractRequestMeta } from '../common/utils/request.util';
+import { BillingReasonDto } from './dto/reason.dto';
 import { RecordPaymentDto } from './dto/record-payment.dto';
 import { RunBillingJobDto } from './dto/run-billing-job.dto';
 import { PAYMENT_RECORDER, PaymentRecorder } from './interfaces/payment-recorder.interface';
 import { InvoiceGenerationService } from './invoice-generation.service';
+import { PaymentsService } from './payments.service';
 
 @ApiTags('Invoices')
 @ApiBearerAuth()
@@ -25,6 +27,7 @@ import { InvoiceGenerationService } from './invoice-generation.service';
 export class InvoicesController {
   constructor(
     private readonly invoiceGenerationService: InvoiceGenerationService,
+    private readonly paymentsService: PaymentsService,
     @Inject(PAYMENT_RECORDER) private readonly paymentRecorder: PaymentRecorder,
   ) {}
 
@@ -62,5 +65,42 @@ export class InvoicesController {
     @Req() req: Request,
   ) {
     return this.paymentRecorder.recordPayment(id, dto, requester, extractRequestMeta(req));
+  }
+
+  @Post(':id/void')
+  @Roles(Role.ADMIN, Role.ACCOUNTANT)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Void an unpaid invoice (ADMIN, ACCOUNTANT)' })
+  @ApiResponse({ status: 200, description: 'Invoice voided' })
+  @ApiResponse({ status: 403, description: 'Forbidden' })
+  @ApiResponse({ status: 404, description: 'Invoice not found' })
+  @ApiResponse({ status: 409, description: 'Invoice already VOID or has completed payments' })
+  async voidInvoice(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: BillingReasonDto,
+    @CurrentUser() requester: AuthenticatedUser,
+    @Req() req: Request,
+  ) {
+    return this.paymentsService.voidInvoice(id, dto.reason, requester, extractRequestMeta(req));
+  }
+
+  @Post(':id/waive-late-fee')
+  @Roles(Role.ADMIN, Role.PROPERTY_MANAGER, Role.ACCOUNTANT)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Waive an invoice late fee with reason and recalculate totals (audited)',
+  })
+  @ApiResponse({ status: 200, description: 'Late fee waived' })
+  @ApiResponse({ status: 400, description: 'No late fee on this invoice' })
+  @ApiResponse({ status: 403, description: 'Forbidden' })
+  @ApiResponse({ status: 404, description: 'Invoice not found' })
+  @ApiResponse({ status: 409, description: 'Invoice is VOID' })
+  async waiveLateFee(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: BillingReasonDto,
+    @CurrentUser() requester: AuthenticatedUser,
+    @Req() req: Request,
+  ) {
+    return this.paymentsService.waiveLateFee(id, dto.reason, requester, extractRequestMeta(req));
   }
 }

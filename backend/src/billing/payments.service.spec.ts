@@ -6,6 +6,7 @@ import {
   InvoiceStatus,
   InvoiceType,
   PaymentMethod,
+  PaymentStatus,
   Role,
   UserStatus,
 } from '@prisma/client';
@@ -30,12 +31,21 @@ describe('PaymentsService.recordPayment', () => {
 
   const txMock = {
     $queryRaw: jest.fn().mockResolvedValue([]),
-    invoice: { findUnique: jest.fn(), update: jest.fn() },
-    payment: { create: jest.fn() },
+    invoice: { findUnique: jest.fn(), findUniqueOrThrow: jest.fn(), update: jest.fn() },
+    invoiceLine: { deleteMany: jest.fn() },
+    payment: {
+      create: jest.fn(),
+      findUnique: jest.fn(),
+      update: jest.fn(),
+      count: jest.fn(),
+      aggregate: jest.fn(),
+    },
     deposit: { findUnique: jest.fn(), update: jest.fn() },
-    tenantCredit: { create: jest.fn() },
+    tenantCredit: { create: jest.fn(), findMany: jest.fn(), update: jest.fn() },
+    tenantCreditApplication: { count: jest.fn(), update: jest.fn(), aggregate: jest.fn() },
   };
   const prismaMock = {
+    payment: { findUnique: jest.fn() },
     $transaction: jest.fn((fn: (tx: typeof txMock) => Promise<unknown>) => fn(txMock)),
   };
   const settingsMock = {
@@ -162,5 +172,125 @@ describe('PaymentsService.recordPayment', () => {
       expect.objectContaining({ paymentId: 'pay-1', creditCreated: 20000 }),
     );
     expect(mailMock.sendPaymentReceiptEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects reversing an already-REVERSED payment', async () => {
+    prismaMock.payment.findUnique.mockResolvedValue({ id: 'pay-1', invoiceId: 'inv-1' });
+    txMock.payment.findUnique.mockResolvedValue({
+      id: 'pay-1',
+      status: PaymentStatus.REVERSED,
+      invoice: { lease: { id: 'l-1', tenantId: 't-1' } },
+    });
+
+    await expect(service.reversePayment('pay-1', 'Oops', accountant)).rejects.toThrow(
+      ConflictException,
+    );
+  });
+
+  it('reverses a payment, claws back credit applications, restores balance, and emits event', async () => {
+    prismaMock.payment.findUnique.mockResolvedValue({ id: 'pay-1', invoiceId: 'inv-1' });
+    txMock.payment.findUnique.mockResolvedValue({
+      id: 'pay-1',
+      invoiceId: 'inv-1',
+      tenantId: 't-1',
+      amount: 120000,
+      receiptNumber: 'RCP-2027-000001',
+      status: PaymentStatus.COMPLETED,
+      invoice: {
+        id: 'inv-1',
+        type: InvoiceType.RENT,
+        leaseId: 'l-1',
+        lease: { id: 'l-1', tenantId: 't-1' },
+      },
+    });
+    txMock.payment.update.mockResolvedValue({ id: 'pay-1', status: PaymentStatus.REVERSED });
+    txMock.tenantCredit.findMany.mockResolvedValue([
+      {
+        id: 'cr-1',
+        applications: [{ id: 'app-1', invoiceId: 'inv-2', amount: 20000 }],
+      },
+    ]);
+    txMock.invoice.findUniqueOrThrow
+      .mockResolvedValueOnce({
+        id: 'inv-2',
+        totalAmount: 100000,
+        dueDate: parseCalendarDate('2027-02-01'),
+        status: InvoiceStatus.PARTIALLY_PAID,
+      })
+      .mockResolvedValueOnce({
+        id: 'inv-1',
+        totalAmount: 100000,
+        dueDate: parseCalendarDate('2027-01-01'),
+        status: InvoiceStatus.PAID,
+      });
+    txMock.payment.aggregate.mockResolvedValue({ _sum: { amount: 0 } });
+    txMock.tenantCreditApplication.aggregate.mockResolvedValue({ _sum: { amount: 0 } });
+    txMock.invoice.update.mockImplementation(
+      (args: { where: { id: string }; data: Record<string, unknown> }) =>
+        Promise.resolve({ id: args.where.id, ...args.data }),
+    );
+
+    const res = await service.reversePayment(
+      'pay-1',
+      'Bounced bank transfer',
+      accountant,
+      {},
+      new Date('2027-01-10T00:00:00Z'),
+    );
+
+    expect(res.creditsClawedBack).toBe(20000);
+    expect(txMock.tenantCreditApplication.update).toHaveBeenCalledTimes(1);
+    expect(txMock.tenantCredit.update).toHaveBeenCalledTimes(1);
+    expect(emitterMock.emit).toHaveBeenCalledWith(
+      BillingEvent.PAYMENT_REVERSED,
+      expect.objectContaining({ paymentId: 'pay-1' }),
+    );
+  });
+
+  it('rejects voiding an invoice when a completed payment exists', async () => {
+    txMock.invoice.findUnique.mockResolvedValue({
+      id: 'inv-1',
+      status: InvoiceStatus.OVERDUE,
+      balance: 50000,
+    });
+    txMock.payment.count.mockResolvedValue(1);
+
+    await expect(service.voidInvoice('inv-1', 'Error', accountant)).rejects.toThrow(
+      ConflictException,
+    );
+  });
+
+  it('waives a late fee and recalculates invoice totals and status', async () => {
+    txMock.invoice.findUnique.mockResolvedValue({
+      id: 'inv-1',
+      amount: 100000,
+      lateFeeAmount: 5000,
+      totalAmount: 105000,
+      paidAmount: 0,
+      balance: 105000,
+      dueDate: parseCalendarDate('2027-01-01'),
+      status: InvoiceStatus.OVERDUE,
+      lease: { tenantId: 't-1' },
+    });
+    txMock.invoice.update.mockImplementation((args: { data: Record<string, unknown> }) =>
+      Promise.resolve({ id: 'inv-1', ...args.data }),
+    );
+
+    const res = await service.waiveLateFee(
+      'inv-1',
+      'Goodwill waiver',
+      accountant,
+      {},
+      new Date('2027-01-10T00:00:00Z'),
+    );
+
+    expect(txMock.invoiceLine.deleteMany).toHaveBeenCalledTimes(1);
+    expect(res.invoice.lateFeeAmount).toBe(0);
+    expect(res.invoice.totalAmount).toBe(100000);
+    expect(res.invoice.balance).toBe(100000);
+    expect(auditMock.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: AuditAction.LATE_FEE_WAIVED }),
+      txMock,
+    );
   });
 });
