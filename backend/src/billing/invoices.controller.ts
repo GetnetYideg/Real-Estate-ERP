@@ -1,19 +1,26 @@
 import {
   Body,
   Controller,
+  Get,
   HttpCode,
   HttpStatus,
   Inject,
   Param,
   ParseUUIDPipe,
   Post,
+  Query,
   Req,
+  Res,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
-import { Request } from 'express';
+import { Request, Response } from 'express';
+import { Readable } from 'stream';
 import { AuthenticatedUser, CurrentUser, Roles } from '../common';
 import { extractRequestMeta } from '../common/utils/request.util';
+import { BillingPdfService } from './billing-pdf.service';
+import { BillingQueriesService } from './billing-queries.service';
+import { ListInvoicesQueryDto } from './dto/list-invoices-query.dto';
 import { BillingReasonDto } from './dto/reason.dto';
 import { RecordPaymentDto } from './dto/record-payment.dto';
 import { RunBillingJobDto } from './dto/run-billing-job.dto';
@@ -30,8 +37,53 @@ export class InvoicesController {
     private readonly invoiceGenerationService: InvoiceGenerationService,
     private readonly lateFeeService: LateFeeService,
     private readonly paymentsService: PaymentsService,
+    private readonly billingQueriesService: BillingQueriesService,
+    private readonly billingPdfService: BillingPdfService,
     @Inject(PAYMENT_RECORDER) private readonly paymentRecorder: PaymentRecorder,
   ) {}
+
+  @Get()
+  @Roles(Role.ADMIN, Role.ACCOUNTANT, Role.PROPERTY_MANAGER, Role.OWNER, Role.TENANT)
+  @ApiOperation({
+    summary: 'List invoices with filters, sorting, and pagination (scoped by role/ownership)',
+  })
+  @ApiResponse({ status: 200, description: 'Paginated invoice list' })
+  async findAll(@Query() query: ListInvoicesQueryDto, @CurrentUser() requester: AuthenticatedUser) {
+    return this.billingQueriesService.listInvoices(query, requester);
+  }
+
+  @Get(':id/pdf')
+  @Roles(Role.ADMIN, Role.ACCOUNTANT, Role.PROPERTY_MANAGER, Role.OWNER, Role.TENANT)
+  @ApiOperation({ summary: 'Download invoice PDF (ownership-checked)' })
+  @ApiResponse({ status: 200, description: 'Invoice PDF stream' })
+  @ApiResponse({ status: 403, description: 'Forbidden' })
+  @ApiResponse({ status: 404, description: 'Invoice not found' })
+  async downloadPdf(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() requester: AuthenticatedUser,
+    @Res() res: Response,
+  ): Promise<void> {
+    const invoice = await this.billingQueriesService.getInvoiceById(id, requester);
+    const pdfBuffer = await this.billingPdfService.generateInvoicePdf(invoice);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${invoice.invoiceNumber}.pdf"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Length', String(pdfBuffer.length));
+    Readable.from(pdfBuffer).pipe(res);
+  }
+
+  @Get(':id')
+  @Roles(Role.ADMIN, Role.ACCOUNTANT, Role.PROPERTY_MANAGER, Role.OWNER, Role.TENANT)
+  @ApiOperation({ summary: 'Get invoice details including lines, payments, and lease summary' })
+  @ApiResponse({ status: 200, description: 'Invoice details' })
+  @ApiResponse({ status: 403, description: 'Forbidden' })
+  @ApiResponse({ status: 404, description: 'Invoice not found' })
+  async findOne(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() requester: AuthenticatedUser,
+  ) {
+    return this.billingQueriesService.getInvoiceById(id, requester);
+  }
 
   @Post('generate')
   @Roles(Role.ADMIN, Role.ACCOUNTANT)
