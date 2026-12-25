@@ -1,0 +1,32 @@
+import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+
+/**
+ * Concurrency-safe, gap-tolerant human-readable numbering backed by PostgreSQL sequences.
+ */
+@Injectable()
+export class NumberSequenceService {
+  async nextInvoiceNumber(
+    tx: Prisma.TransactionClient,
+    prefix: string,
+    year: number,
+  ): Promise<string> {
+    const rows = await tx.$queryRaw<Array<{ nextval: bigint }>>`
+      SELECT nextval('invoice_number_seq') AS nextval
+    `;
+    const seq = rows[0]?.nextval ?? 1n;
+    return `${prefix}-${year}-${seq.toString().padStart(6, '0')}`;
+  }
+
+  async nextReceiptNumber(
+    tx: Prisma.TransactionClient,
+    prefix: string,
+    year: number,
+  ): Promise<string> {
+    const rows = await tx.$queryRaw<Array<{ nextval: bigint }>>`
+      SELECT nextval('receipt_number_seq') AS nextval
+    `;
+    const seq = rows[0]?.nextval ?? 1n;
+    return `${prefix}-${year}-${seq.toString().padStart(6, '0')}`;
+  }
+}
