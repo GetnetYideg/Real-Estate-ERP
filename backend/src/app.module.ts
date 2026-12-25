@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
+import { EventEmitterModule } from '@nestjs/event-emitter';
 import { ScheduleModule } from '@nestjs/schedule';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AppConfig } from './config/configuration';
@@ -17,12 +18,14 @@ import { PropertiesModule } from './properties/properties.module';
 import { UnitsModule } from './units/units.module';
 import { DocumentsModule } from './documents/documents.module';
 import { LeasesModule } from './leases/leases.module';
+import { BillingModule } from './billing/billing.module';
 import { JwtAuthGuard, RolesGuard } from './common';
 import { HealthController } from './health.controller';
 
 @Module({
   imports: [
     AppConfigModule,
+    EventEmitterModule.forRoot(),
     ScheduleModule.forRoot(),
     ThrottlerModule.forRootAsync({
       inject: [ConfigService],
@@ -48,6 +51,7 @@ import { HealthController } from './health.controller';
     UnitsModule,
     DocumentsModule,
     LeasesModule,
+    BillingModule,
   ],
   controllers: [HealthController],
   providers: [

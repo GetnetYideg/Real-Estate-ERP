@@ -161,6 +161,86 @@ export class MailService {
     });
   }
 
+  async sendInvoiceIssuedEmail(params: {
+    to: string;
+    tenantName: string;
+    invoiceNumber: string;
+    dueDate: string;
+    totalFormatted: string;
+    balanceFormatted: string;
+    type: string;
+  }): Promise<boolean> {
+    const subject = `Invoice ${params.invoiceNumber} Issued (${params.type})`;
+    const text = [
+      `Hello ${params.tenantName},`,
+      '',
+      `Invoice ${params.invoiceNumber} (${params.type}) has been issued.`,
+      `Total Amount: ${params.totalFormatted}`,
+      `Remaining Balance: ${params.balanceFormatted}`,
+      `Due Date: ${params.dueDate}`,
+    ].join('\n');
+
+    return this.sendMail({
+      to: params.to,
+      subject,
+      text,
+      contextLabel: 'invoice-issued',
+    });
+  }
+
+  async sendOverdueNoticeEmail(params: {
+    to: string;
+    recipientName: string;
+    invoiceNumber: string;
+    dueDate: string;
+    lateFeeFormatted: string;
+    balanceFormatted: string;
+  }): Promise<boolean> {
+    const subject = `Overdue Invoice Notice — ${params.invoiceNumber}`;
+    const text = [
+      `Hello ${params.recipientName},`,
+      '',
+      `Invoice ${params.invoiceNumber} (due ${params.dueDate}) is now OVERDUE.`,
+      `Late Fee Applied: ${params.lateFeeFormatted}`,
+      `Updated Balance Due: ${params.balanceFormatted}`,
+    ].join('\n');
+
+    return this.sendMail({
+      to: params.to,
+      subject,
+      text,
+      contextLabel: 'invoice-overdue',
+    });
+  }
+
+  async sendPaymentReceiptEmail(params: {
+    to: string;
+    tenantName: string;
+    receiptNumber: string;
+    invoiceNumber: string;
+    amountFormatted: string;
+    remainingBalanceFormatted: string;
+    paidAt: string;
+  }): Promise<boolean> {
+    const subject = `Payment Receipt ${params.receiptNumber} — ${params.invoiceNumber}`;
+    const text = [
+      `Hello ${params.tenantName},`,
+      '',
+      `Thank you! We received your payment for invoice ${params.invoiceNumber}.`,
+      `Receipt Number: ${params.receiptNumber}`,
+      `Amount Paid: ${params.amountFormatted}`,
+      `Payment Date: ${params.paidAt}`,
+      `Remaining Invoice Balance: ${params.remainingBalanceFormatted}`,
+    ].join('\n');
+
+    return this.sendMail({
+      to: params.to,
+      subject,
+      text,
+      contextLabel: 'payment-receipt',
+    });
+  }
+
   private async sendMail(params: {
     to: string;
     subject: string;
