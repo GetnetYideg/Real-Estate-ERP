@@ -1,8 +1,10 @@
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { DepositStatus, LeaseStatus, Role, UnitStatus, UserStatus } from '@prisma/client';
 import { AuditAction } from '../audit/audit.actions';
 import { AuditService } from '../audit/audit.service';
+import { InvoiceGenerationService } from '../billing/invoice-generation.service';
 import { AuthenticatedUser } from '../common';
 import { parseCalendarDate } from '../common/utils/date.util';
 import { MailService } from '../mail/mail.service';
@@ -52,6 +54,9 @@ describe('LeasesService', () => {
     depositDeduction: {
       createMany: jest.fn(),
     },
+    invoice: {
+      findFirst: jest.fn().mockResolvedValue(null),
+    },
   };
 
   const prismaMock = {
@@ -82,6 +87,14 @@ describe('LeasesService', () => {
     sendLeaseTerminatedEmail: jest.fn().mockResolvedValue(true),
   };
 
+  const invoiceGenMock = {
+    handleLeaseActivation: jest.fn().mockResolvedValue([]),
+  };
+
+  const emitterMock = {
+    emit: jest.fn(),
+  };
+
   let service: LeasesService;
 
   beforeEach(() => {
@@ -92,6 +105,8 @@ describe('LeasesService', () => {
       configMock as unknown as ConfigService,
       unitsMock as unknown as UnitsService,
       mailMock as unknown as MailService,
+      invoiceGenMock as unknown as InvoiceGenerationService,
+      emitterMock as unknown as EventEmitter2,
     );
   });
 
@@ -205,7 +220,7 @@ describe('LeasesService', () => {
     expect(unitsMock.setOccupancyStatus).not.toHaveBeenCalled();
   });
 
-  it('activates a DRAFT lease, sets unit OCCUPIED, creates HELD deposit, and emails tenant', async () => {
+  it('activates a DRAFT lease, sets unit OCCUPIED, creates PENDING deposit, invokes billing hook, and emails tenant', async () => {
     prismaMock.lease.findUnique.mockResolvedValue({ id: 'l-1', unitId: 'u-1' });
     txMock.lease.findUnique.mockResolvedValue({
       id: 'l-1',
@@ -249,8 +264,14 @@ describe('LeasesService', () => {
     expect(txMock.$queryRaw).toHaveBeenCalledTimes(1);
     expect(unitsMock.setOccupancyStatus).toHaveBeenCalledWith(txMock, 'u-1', true, manager.id, {});
     expect(txMock.deposit.create).toHaveBeenCalledWith({
-      data: { leaseId: 'l-1', amount: 150000, status: DepositStatus.HELD },
+      data: {
+        leaseId: 'l-1',
+        amount: 150000,
+        status: DepositStatus.PENDING,
+        paidAt: null,
+      },
     });
+    expect(invoiceGenMock.handleLeaseActivation).toHaveBeenCalledTimes(1);
     expect(mailMock.sendLeaseActivatedEmail).toHaveBeenCalledTimes(1);
   });
 
@@ -410,4 +431,30 @@ describe('LeasesService', () => {
       expect(mailMock.sendLeaseTerminatedEmail).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('rejects deductions on termination when deposit was never paid', async () => {
+    prismaMock.lease.findUnique.mockResolvedValue({ id: 'l-unpaid', unitId: 'u-1' });
+    txMock.lease.findUnique.mockResolvedValue({
+      id: 'l-unpaid',
+      unitId: 'u-1',
+      status: LeaseStatus.ACTIVE,
+      startDate: parseCalendarDate('2026-01-01'),
+      deposit: { id: 'dep-1', amount: 100000, status: DepositStatus.PENDING },
+    });
+    txMock.invoice.findFirst.mockResolvedValueOnce({ paidAmount: 0 });
+
+    await expect(
+      service.terminate(
+        'l-unpaid',
+        {
+          terminationDate: '2027-01-10',
+          reason: 'Exit',
+          depositDeductions: [{ reason: 'Damage', amount: 10000 }],
+        },
+        manager,
+        {},
+        new Date('2027-01-10T00:00:00Z'),
+      ),
+    ).rejects.toThrow(/exceed the paid deposit/i);
+  });
 });

@@ -6,9 +6,12 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { DepositStatus, LeaseStatus, Prisma, Role, UnitStatus } from '@prisma/client';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { DepositStatus, InvoiceType, LeaseStatus, Prisma, Role, UnitStatus } from '@prisma/client';
 import { AuditAction } from '../audit/audit.actions';
 import { AuditService } from '../audit/audit.service';
+import { BillingEvent, InvoiceIssuedEvent } from '../billing/billing.events';
+import { InvoiceGenerationService } from '../billing/invoice-generation.service';
 import {
   AuthenticatedUser,
   buildPaginatedResponse,
@@ -49,6 +52,8 @@ export class LeasesService {
     protected readonly configService: ConfigService,
     protected readonly unitsService: UnitsService,
     protected readonly mailService: MailService,
+    protected readonly invoiceGenerationService: InvoiceGenerationService,
+    protected readonly eventEmitter: EventEmitter2,
   ) {
     const app = this.configService.get<AppConfig['app']>('app');
     const leases = this.configService.get<AppConfig['leases']>('leases');
@@ -427,8 +432,9 @@ export class LeasesService {
     const maxStartDate = addDays(today, this.maxFutureActivationDays);
 
     let activated: LeaseView;
+    let issuedInvoiceEvents: InvoiceIssuedEvent[] = [];
     try {
-      activated = await this.prisma.$transaction(async (tx) => {
+      const outcome = await this.prisma.$transaction(async (tx) => {
         await this.lockUnitForUpdate(tx, preview.unitId);
 
         const lease = await tx.lease.findUnique({
@@ -472,7 +478,8 @@ export class LeasesService {
 
         await this.unitsService.setOccupancyStatus(tx, lease.unitId, true, requester.id, meta);
 
-        // Deposit handling: carry over existing deposit on renewal activation, else create HELD deposit.
+        // Deposit handling: carry over existing deposit on renewal activation, else create PENDING
+        // deposit that transitions to HELD once its DEPOSIT invoice is paid.
         const carriedDeposit = lease.renewedFromLeaseId
           ? await tx.deposit.findUnique({ where: { leaseId: lease.renewedFromLeaseId } })
           : null;
@@ -485,7 +492,10 @@ export class LeasesService {
               leaseId: lease.id,
               carriedFromLeaseId: lease.renewedFromLeaseId,
               amount: lease.depositAmount,
-              status: DepositStatus.HELD,
+              status:
+                carriedDeposit.status === DepositStatus.PENDING
+                  ? DepositStatus.PENDING
+                  : DepositStatus.HELD,
               deductedAmount: 0,
               refundedAmount: 0,
               settledAt: null,
@@ -508,7 +518,10 @@ export class LeasesService {
                 carriedFromLeaseId: lease.renewedFromLeaseId,
                 amount: lease.depositAmount,
                 delta: lease.depositAmount - previousAmount,
-                status: DepositStatus.HELD,
+                status:
+                  carriedDeposit.status === DepositStatus.PENDING
+                    ? DepositStatus.PENDING
+                    : DepositStatus.HELD,
               },
               ipAddress: meta.ipAddress,
               userAgent: meta.userAgent,
@@ -516,12 +529,12 @@ export class LeasesService {
             tx,
           );
         } else {
-          // TODO(Phase 4 - Billing): Optionally create as PENDING until deposit payment is confirmed.
           const deposit = await tx.deposit.create({
             data: {
               leaseId: lease.id,
               amount: lease.depositAmount,
-              status: DepositStatus.HELD,
+              status: lease.depositAmount === 0 ? DepositStatus.HELD : DepositStatus.PENDING,
+              paidAt: lease.depositAmount === 0 ? new Date() : null,
             },
           });
 
@@ -568,10 +581,16 @@ export class LeasesService {
           tx,
         );
 
-        await this.onLeaseActivated(tx, updated);
+        const events = await this.onLeaseActivated(tx, updated, {
+          createDepositInvoice: !carriedDeposit && updated.depositAmount > 0,
+          actorUserId: requester.id,
+          today,
+        });
 
-        return updated;
+        return { updated, events };
       });
+      activated = outcome.updated;
+      issuedInvoiceEvents = outcome.events;
     } catch (error) {
       if (isPostgresExclusionViolation(error)) {
         throw new ConflictException(
@@ -579,6 +598,10 @@ export class LeasesService {
         );
       }
       throw error;
+    }
+
+    for (const event of issuedInvoiceEvents) {
+      this.eventEmitter.emit(BillingEvent.INVOICE_ISSUED, event);
     }
 
     await this.mailService.sendLeaseActivatedEmail({
@@ -724,60 +747,77 @@ export class LeasesService {
       }
 
       if (lease.deposit) {
-        if (totalDeductions > lease.deposit.amount) {
+        // Ensure deductions/refunds never exceed what was actually paid for the deposit.
+        const depositInvoice = await tx.invoice.findFirst({
+          where: { leaseId: lease.id, type: InvoiceType.DEPOSIT },
+          select: { paidAmount: true },
+        });
+        const actualPaidAmount = depositInvoice
+          ? depositInvoice.paidAmount
+          : lease.deposit.status === DepositStatus.PENDING
+            ? 0
+            : lease.deposit.amount;
+
+        if (totalDeductions > actualPaidAmount) {
           throw new BadRequestException(
-            `Total deposit deductions (${totalDeductions}) exceed the deposit amount (${lease.deposit.amount}).`,
+            `Total deposit deductions (${totalDeductions}) exceed the paid deposit amount (${actualPaidAmount}).`,
           );
         }
 
-        const refundedAmount = lease.deposit.amount - totalDeductions;
-        depositRefundAmount = refundedAmount;
-        const depositStatus =
-          totalDeductions === 0
-            ? DepositStatus.REFUNDED
-            : refundedAmount === 0
-              ? DepositStatus.FORFEITED
-              : DepositStatus.PARTIALLY_REFUNDED;
+        if (actualPaidAmount === 0) {
+          // Deposit was never paid; do not fabricate a refund.
+          depositRefundAmount = 0;
+        } else {
+          const refundedAmount = actualPaidAmount - totalDeductions;
+          depositRefundAmount = refundedAmount;
+          const depositStatus =
+            totalDeductions === 0
+              ? DepositStatus.REFUNDED
+              : refundedAmount === 0
+                ? DepositStatus.FORFEITED
+                : DepositStatus.PARTIALLY_REFUNDED;
 
-        await tx.deposit.update({
-          where: { id: lease.deposit.id },
-          data: {
-            deductedAmount: totalDeductions,
-            refundedAmount,
-            status: depositStatus,
-            settledAt: new Date(),
-          },
-        });
-
-        if (deductions.length > 0) {
-          await tx.depositDeduction.createMany({
-            data: deductions.map((item) => ({
-              depositId: lease.deposit!.id,
-              reason: item.reason,
-              amount: item.amount,
-            })),
-          });
-        }
-
-        // Record-only settlement; accounting/payout entries belong to Phase 6.
-        await this.auditService.log(
-          {
-            userId: requester.id,
-            action: AuditAction.DEPOSIT_SETTLED,
-            entity: 'Deposit',
-            entityId: lease.deposit.id,
-            before: { status: lease.deposit.status, amount: lease.deposit.amount },
-            after: {
-              status: depositStatus,
+          await tx.deposit.update({
+            where: { id: lease.deposit.id },
+            data: {
               deductedAmount: totalDeductions,
               refundedAmount,
-              deductionCount: deductions.length,
+              status: depositStatus,
+              settledAt: new Date(),
             },
-            ipAddress: meta.ipAddress,
-            userAgent: meta.userAgent,
-          },
-          tx,
-        );
+          });
+
+          if (deductions.length > 0) {
+            await tx.depositDeduction.createMany({
+              data: deductions.map((item) => ({
+                depositId: lease.deposit!.id,
+                reason: item.reason,
+                amount: item.amount,
+              })),
+            });
+          }
+
+          // Record-only settlement; accounting/payout entries belong to Phase 6.
+          await this.auditService.log(
+            {
+              userId: requester.id,
+              action: AuditAction.DEPOSIT_SETTLED,
+              entity: 'Deposit',
+              entityId: lease.deposit.id,
+              before: { status: lease.deposit.status, amount: lease.deposit.amount },
+              after: {
+                status: depositStatus,
+                actualPaidAmount,
+                deductedAmount: totalDeductions,
+                refundedAmount,
+                deductionCount: deductions.length,
+              },
+              ipAddress: meta.ipAddress,
+              userAgent: meta.userAgent,
+            },
+            tx,
+          );
+        }
       } else if (totalDeductions > 0) {
         throw new BadRequestException('Cannot apply deductions: this lease has no deposit record.');
       }
@@ -875,16 +915,15 @@ export class LeasesService {
   }
 
   /**
-   * Documented extension point for Phase 4 (Billing).
-   * TODO(Phase 4 - Billing): Trigger initial/scheduled rent invoice generation here
-   * using lease.rentAmount (integer minor units), lease.billingDay (1-28), lease.currency,
-   * and lease.deposit (for deposit tracking).
+   * Phase 4 Billing hook: generates the DEPOSIT invoice (if non-renewal and > 0)
+   * and the first RENT invoice if its billing window has arrived.
    */
   protected async onLeaseActivated(
-    _tx: Prisma.TransactionClient,
-    _lease: LeaseView,
-  ): Promise<void> {
-    await Promise.resolve();
+    tx: Prisma.TransactionClient,
+    lease: LeaseView,
+    options: { createDepositInvoice: boolean; actorUserId: string | null; today: Date },
+  ): Promise<InvoiceIssuedEvent[]> {
+    return this.invoiceGenerationService.handleLeaseActivation(tx, lease, options);
   }
 
   protected validateLeaseTerm(startDate: Date, endDate: Date): void {
