@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { BillingPdfService } from './billing-pdf.service';
 import { BillingSettingsController } from './billing-settings.controller';
 import { BillingSettingsService } from './billing-settings.service';
 import { PAYMENT_RECORDER } from './interfaces/payment-recorder.interface';
@@ -13,6 +14,7 @@ import { PaymentsService } from './payments.service';
   controllers: [BillingSettingsController, InvoicesController, PaymentsController],
   providers: [
     BillingSettingsService,
+    BillingPdfService,
     NumberSequenceService,
     InvoiceGenerationService,
     LateFeeService,
@@ -24,6 +26,7 @@ import { PaymentsService } from './payments.service';
   ],
   exports: [
     BillingSettingsService,
+    BillingPdfService,
     NumberSequenceService,
     InvoiceGenerationService,
     LateFeeService,
