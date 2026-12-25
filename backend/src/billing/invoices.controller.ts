@@ -19,6 +19,7 @@ import { RecordPaymentDto } from './dto/record-payment.dto';
 import { RunBillingJobDto } from './dto/run-billing-job.dto';
 import { PAYMENT_RECORDER, PaymentRecorder } from './interfaces/payment-recorder.interface';
 import { InvoiceGenerationService } from './invoice-generation.service';
+import { LateFeeService } from './late-fee.service';
 import { PaymentsService } from './payments.service';
 
 @ApiTags('Invoices')
@@ -27,6 +28,7 @@ import { PaymentsService } from './payments.service';
 export class InvoicesController {
   constructor(
     private readonly invoiceGenerationService: InvoiceGenerationService,
+    private readonly lateFeeService: LateFeeService,
     private readonly paymentsService: PaymentsService,
     @Inject(PAYMENT_RECORDER) private readonly paymentRecorder: PaymentRecorder,
   ) {}
@@ -46,6 +48,18 @@ export class InvoicesController {
   @ApiResponse({ status: 403, description: 'Forbidden or disabled in production' })
   async generate(@Body() dto: RunBillingJobDto) {
     return this.invoiceGenerationService.runManual(dto.date);
+  }
+
+  @Post('late-fees/run')
+  @Roles(Role.ADMIN, Role.ACCOUNTANT)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Manually trigger idempotent daily overdue & late-fee job (disabled in prod)',
+  })
+  @ApiResponse({ status: 200, description: 'Late fee run summary' })
+  @ApiResponse({ status: 403, description: 'Forbidden or disabled in production' })
+  async runLateFees(@Body() dto: RunBillingJobDto) {
+    return this.lateFeeService.runManual(dto.date);
   }
 
   @Post(':id/payments')

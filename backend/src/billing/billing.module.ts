@@ -4,6 +4,7 @@ import { BillingSettingsService } from './billing-settings.service';
 import { PAYMENT_RECORDER } from './interfaces/payment-recorder.interface';
 import { InvoiceGenerationService } from './invoice-generation.service';
 import { InvoicesController } from './invoices.controller';
+import { LateFeeService } from './late-fee.service';
 import { NumberSequenceService } from './number-sequence.service';
 import { PaymentsController } from './payments.controller';
 import { PaymentsService } from './payments.service';
@@ -14,6 +15,7 @@ import { PaymentsService } from './payments.service';
     BillingSettingsService,
     NumberSequenceService,
     InvoiceGenerationService,
+    LateFeeService,
     PaymentsService,
     {
       provide: PAYMENT_RECORDER,
@@ -24,6 +26,7 @@ import { PaymentsService } from './payments.service';
     BillingSettingsService,
     NumberSequenceService,
     InvoiceGenerationService,
+    LateFeeService,
     PaymentsService,
     PAYMENT_RECORDER,
   ],
