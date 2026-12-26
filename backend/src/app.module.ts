@@ -19,6 +19,8 @@ import { UnitsModule } from './units/units.module';
 import { DocumentsModule } from './documents/documents.module';
 import { LeasesModule } from './leases/leases.module';
 import { BillingModule } from './billing/billing.module';
+import { VendorsModule } from './vendors/vendors.module';
+import { MaintenanceModule } from './maintenance/maintenance.module';
 import { JwtAuthGuard, RolesGuard } from './common';
 import { HealthController } from './health.controller';
 
@@ -52,6 +54,8 @@ import { HealthController } from './health.controller';
     DocumentsModule,
     LeasesModule,
     BillingModule,
+    VendorsModule,
+    MaintenanceModule,
   ],
   controllers: [HealthController],
   providers: [

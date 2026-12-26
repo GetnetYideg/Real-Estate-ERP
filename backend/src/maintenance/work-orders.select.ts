@@ -1,0 +1,181 @@
+import { Prisma } from '@prisma/client';
+
+export const WORK_ORDER_SELECT = {
+  id: true,
+  workOrderNumber: true,
+  unitId: true,
+  propertyId: true,
+  tenantId: true,
+  createdById: true,
+  title: true,
+  description: true,
+  category: true,
+  priority: true,
+  status: true,
+  vendorId: true,
+  assignedAt: true,
+  scheduledFor: true,
+  startedAt: true,
+  completedAt: true,
+  closedAt: true,
+  cancelledAt: true,
+  cancellationReason: true,
+  estimatedCost: true,
+  actualCost: true,
+  costBorneBy: true,
+  costBorneReason: true,
+  completionNotes: true,
+  requiresUnitDowntime: true,
+  emergencyConfirmed: true,
+  ownerApprovedAt: true,
+  ownerApprovedById: true,
+  tenantChargeInvoiceId: true,
+  slaEscalatedAt: true,
+  scheduleOverdueEscalatedAt: true,
+  completionReminderSentAt: true,
+  createdAt: true,
+  updatedAt: true,
+  unit: {
+    select: {
+      id: true,
+      unitNumber: true,
+      status: true,
+    },
+  },
+  property: {
+    select: {
+      id: true,
+      name: true,
+      addressLine: true,
+      ownerId: true,
+      owner: {
+        select: {
+          id: true,
+          userId: true,
+          name: true,
+          user: { select: { email: true } },
+        },
+      },
+    },
+  },
+  tenant: {
+    select: {
+      id: true,
+      userId: true,
+      name: true,
+      phone: true,
+      user: { select: { email: true } },
+    },
+  },
+  vendor: {
+    select: {
+      id: true,
+      userId: true,
+      name: true,
+      companyName: true,
+      contactName: true,
+      phone: true,
+      email: true,
+      category: true,
+      averageRating: true,
+      ratingCount: true,
+      user: { select: { email: true } },
+    },
+  },
+  quotes: {
+    select: {
+      id: true,
+      vendorId: true,
+      amount: true,
+      description: true,
+      validUntil: true,
+      status: true,
+      createdAt: true,
+      vendor: { select: { id: true, name: true } },
+    },
+    orderBy: { createdAt: 'desc' },
+  },
+  events: {
+    select: {
+      id: true,
+      type: true,
+      actorId: true,
+      body: true,
+      metadata: true,
+      isInternal: true,
+      createdAt: true,
+    },
+    orderBy: { createdAt: 'asc' },
+  },
+  expenses: {
+    select: {
+      id: true,
+      category: true,
+      description: true,
+      amount: true,
+      expenseDate: true,
+      costBorneBy: true,
+      status: true,
+      reversedAt: true,
+      reversalReason: true,
+      replacesExpenseId: true,
+      createdAt: true,
+    },
+    orderBy: { createdAt: 'desc' },
+  },
+  rating: {
+    select: {
+      id: true,
+      rating: true,
+      comment: true,
+      ratedById: true,
+      createdAt: true,
+    },
+  },
+} satisfies Prisma.WorkOrderSelect;
+
+export type WorkOrderFullView = Prisma.WorkOrderGetPayload<{ select: typeof WORK_ORDER_SELECT }>;
+
+export const EXPENSE_SELECT = {
+  id: true,
+  propertyId: true,
+  unitId: true,
+  workOrderId: true,
+  category: true,
+  description: true,
+  amount: true,
+  expenseDate: true,
+  costBorneBy: true,
+  status: true,
+  recordedById: true,
+  reversedAt: true,
+  reversalReason: true,
+  replacesExpenseId: true,
+  createdAt: true,
+  updatedAt: true,
+  property: {
+    select: {
+      id: true,
+      name: true,
+      ownerId: true,
+      owner: { select: { userId: true } },
+    },
+  },
+  unit: {
+    select: {
+      id: true,
+      unitNumber: true,
+    },
+  },
+  workOrder: {
+    select: {
+      id: true,
+      workOrderNumber: true,
+      title: true,
+      vendorId: true,
+      vendor: { select: { id: true, name: true } },
+    },
+  },
+} satisfies Prisma.ExpenseSelect;
+
+export type ExpenseView = Prisma.ExpenseGetPayload<{ select: typeof EXPENSE_SELECT }>;
