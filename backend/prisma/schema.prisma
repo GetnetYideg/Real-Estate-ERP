@@ -54,6 +54,7 @@ enum DocumentEntityType {
   UNIT
   TENANT
   OWNER
+  WORK_ORDER
 }
 
 enum DocumentCategory {
@@ -61,6 +62,8 @@ enum DocumentCategory {
   FLOOR_PLAN
   PHOTO
   ID_DOCUMENT
+  MAINTENANCE_PHOTO
+  INVOICE_RECEIPT
   OTHER
 }
 
@@ -109,6 +112,71 @@ enum InvoiceLineType {
   LATE_FEE
   PRORATION
   ADJUSTMENT
+  MAINTENANCE_CHARGE
+}
+
+enum MaintenanceCategory {
+  PLUMBING
+  ELECTRICAL
+  HVAC
+  CLEANING
+  PAINTING
+  CARPENTRY
+  PEST_CONTROL
+  GENERAL
+  OTHER
+}
+
+enum WorkOrderPriority {
+  LOW
+  MEDIUM
+  HIGH
+  EMERGENCY
+}
+
+enum WorkOrderStatus {
+  OPEN
+  ASSIGNED
+  IN_PROGRESS
+  COMPLETED
+  CLOSED
+  CANCELLED
+}
+
+enum WorkOrderEventType {
+  CREATED
+  ASSIGNED
+  UNASSIGNED
+  STATUS_CHANGED
+  COMMENT
+  QUOTE_ADDED
+  QUOTE_ACCEPTED
+  QUOTE_REJECTED
+  QUOTE_EXPIRED
+  APPROVED
+  COST_RECORDED
+  COST_ADJUSTED
+  RATED
+  SLA_ESCALATED
+  COMPLETION_REMINDER_SENT
+}
+
+enum VendorQuoteStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  EXPIRED
+}
+
+enum CostBorneBy {
+  OWNER
+  TENANT
+  COMPANY
+}
+
+enum ExpenseStatus {
+  RECORDED
+  REVERSED
 }
 
 enum PaymentMethod {
@@ -144,6 +212,11 @@ model User {
   uploadedDocuments  Document[]
   createdLeases      Lease[]
   recordedPayments   Payment[]
+  createdWorkOrders  WorkOrder[]      @relation("WorkOrderCreatedBy")
+  approvedWorkOrders WorkOrder[]      @relation("WorkOrderApprovedBy")
+  workOrderEvents    WorkOrderEvent[]
+  recordedExpenses   Expense[]
+  vendorRatings      VendorRating[]
   ownerProfile       Owner?
   tenantProfile      Tenant?
   vendorProfile      Vendor?
@@ -235,9 +308,10 @@ model Tenant {
   deletedAt        DateTime?       @map("deleted_at")
 
   user     User           @relation(fields: [userId], references: [id], onDelete: Cascade)
-  leases   Lease[]
-  payments Payment[]
-  credits  TenantCredit[]
+  leases     Lease[]
+  payments   Payment[]
+  credits    TenantCredit[]
+  workOrders WorkOrder[]
 
   @@index([screeningStatus])
   @@index([deletedAt])
@@ -265,8 +339,10 @@ model Property {
   updatedAt          DateTime          @updatedAt @map("updated_at")
   deletedAt          DateTime?         @map("deleted_at")
 
-  owner Owner  @relation(fields: [ownerId], references: [id], onDelete: Restrict)
-  units Unit[]
+  owner      Owner       @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  units      Unit[]
+  workOrders WorkOrder[]
+  expenses   Expense[]
 
   @@index([ownerId])
   @@index([city])
@@ -296,8 +372,10 @@ model Unit {
   updatedAt  DateTime   @updatedAt @map("updated_at")
   deletedAt  DateTime?  @map("deleted_at")
 
-  property Property @relation(fields: [propertyId], references: [id], onDelete: Restrict)
-  leases   Lease[]
+  property   Property    @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+  leases     Lease[]
+  workOrders WorkOrder[]
+  expenses   Expense[]
 
   @@index([propertyId])
   @@index([status])
@@ -418,10 +496,14 @@ model BillingSettings {
 
 /// Note: PostgreSQL sequences "invoice_number_seq" and "receipt_number_seq" are
 /// defined in the Phase 4 migration SQL for concurrency-safe, gap-tolerant numbering.
+/// Note: Phase 5 replaces the unconditional unique constraint on (lease_id, period_start, type)
+/// with a partial unique index WHERE "type" IN ('RENT', 'DEPOSIT') so multiple OTHER
+/// maintenance charges can be issued for the same lease on the same calendar date.
 model Invoice {
   id                  String        @id @default(uuid())
   invoiceNumber       String        @unique @map("invoice_number")
   leaseId             String        @map("lease_id")
+  workOrderId         String?       @map("work_order_id")
   periodStart         DateTime      @map("period_start") @db.Date
   periodEnd           DateTime      @map("period_end") @db.Date
   issueDate           DateTime      @map("issue_date") @db.Date
@@ -445,12 +527,13 @@ model Invoice {
   updatedAt           DateTime      @updatedAt @map("updated_at")
 
   lease              Lease                     @relation(fields: [leaseId], references: [id], onDelete: Restrict)
+  workOrder          WorkOrder?                @relation(fields: [workOrderId], references: [id], onDelete: SetNull)
   lines              InvoiceLine[]
   payments           Payment[]
   creditApplications TenantCreditApplication[]
 
-  @@unique([leaseId, periodStart, type])
   @@index([leaseId])
+  @@index([workOrderId])
   @@index([status])
   @@index([dueDate])
   @@index([type])
@@ -558,19 +641,210 @@ model Document {
 }
 
 model Vendor {
-  id        String   @id @default(uuid())
-  userId    String   @unique @map("user_id")
-  name      String
-  category  String?
-  phone     String?
-  email     String?
-  rating    Decimal? @db.Decimal(3, 2)
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt @map("updated_at")
+  id            String              @id @default(uuid())
+  userId        String?             @unique @map("user_id")
+  name          String
+  companyName   String?             @map("company_name")
+  contactName   String?             @map("contact_name")
+  phone         String?
+  email         String?
+  category      MaintenanceCategory @default(GENERAL)
+  serviceAreas  String[]            @default([]) @map("service_areas")
+  /// Money convention: integer minor units / cents per hour (nullable).
+  hourlyRate    Int?                @map("hourly_rate")
+  isActive      Boolean             @default(true) @map("is_active")
+  averageRating Decimal?            @map("average_rating") @db.Decimal(3, 2)
+  ratingCount   Int                 @default(0) @map("rating_count")
+  notes         String?
+  createdAt     DateTime            @default(now()) @map("created_at")
+  updatedAt     DateTime            @updatedAt @map("updated_at")
+  deletedAt     DateTime?           @map("deleted_at")
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user       User?          @relation(fields: [userId], references: [id], onDelete: SetNull)
+  workOrders WorkOrder[]
+  quotes     VendorQuote[]
+  ratings    VendorRating[]
 
+  @@index([category])
+  @@index([isActive])
+  @@index([averageRating])
+  @@index([deletedAt])
   @@map("vendors")
+}
+
+model MaintenanceSettings {
+  id                       String   @id @default("default")
+  /// Money convention: integer minor units / cents (default $500.00).
+  ownerApprovalThreshold   Int      @default(50000) @map("owner_approval_threshold")
+  slaEmergencyHours        Int      @default(4) @map("sla_emergency_hours")
+  slaHighHours             Int      @default(24) @map("sla_high_hours")
+  slaMediumHours           Int      @default(72) @map("sla_medium_hours")
+  slaLowHours              Int      @default(168) @map("sla_low_hours")
+  unreviewedCompletionDays Int      @default(7) @map("unreviewed_completion_days")
+  tenantChargeDueDays      Int      @default(14) @map("tenant_charge_due_days")
+  createdAt                DateTime @default(now()) @map("created_at")
+  updatedAt                DateTime @updatedAt @map("updated_at")
+
+  @@map("maintenance_settings")
+}
+
+/// Note: PostgreSQL sequence "work_order_number_seq" is defined in the Phase 5 migration SQL.
+model WorkOrder {
+  id                         String              @id @default(uuid())
+  workOrderNumber            String              @unique @map("work_order_number")
+  unitId                     String              @map("unit_id")
+  propertyId                 String              @map("property_id")
+  tenantId                   String?             @map("tenant_id")
+  createdById                String?             @map("created_by_id")
+  title                      String
+  description                String
+  category                   MaintenanceCategory
+  priority                   WorkOrderPriority
+  status                     WorkOrderStatus     @default(OPEN)
+  vendorId                   String?             @map("vendor_id")
+  assignedAt                 DateTime?           @map("assigned_at")
+  scheduledFor               DateTime?           @map("scheduled_for")
+  startedAt                  DateTime?           @map("started_at")
+  completedAt                DateTime?           @map("completed_at")
+  closedAt                   DateTime?           @map("closed_at")
+  cancelledAt                DateTime?           @map("cancelled_at")
+  cancellationReason         String?             @map("cancellation_reason")
+  /// Money convention: integer minor units / cents.
+  estimatedCost              Int?                @map("estimated_cost")
+  actualCost                 Int?                @map("actual_cost")
+  costBorneBy                CostBorneBy?        @map("cost_borne_by")
+  costBorneReason            String?             @map("cost_borne_reason")
+  completionNotes            String?             @map("completion_notes")
+  requiresUnitDowntime       Boolean             @default(false) @map("requires_unit_downtime")
+  emergencyConfirmed         Boolean             @default(false) @map("emergency_confirmed")
+  ownerApprovedAt            DateTime?           @map("owner_approved_at")
+  ownerApprovedById          String?             @map("owner_approved_by_id")
+  tenantChargeInvoiceId      String?             @map("tenant_charge_invoice_id")
+  slaEscalatedAt             DateTime?           @map("sla_escalated_at")
+  scheduleOverdueEscalatedAt DateTime?           @map("schedule_overdue_escalated_at")
+  completionReminderSentAt   DateTime?           @map("completion_reminder_sent_at")
+  createdAt                  DateTime            @default(now()) @map("created_at")
+  updatedAt                  DateTime            @updatedAt @map("updated_at")
+
+  unit       Unit             @relation(fields: [unitId], references: [id], onDelete: Restrict)
+  property   Property         @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+  tenant     Tenant?          @relation(fields: [tenantId], references: [id], onDelete: SetNull)
+  createdBy  User?            @relation("WorkOrderCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  approvedBy User?            @relation("WorkOrderApprovedBy", fields: [ownerApprovedById], references: [id], onDelete: SetNull)
+  vendor     Vendor?          @relation(fields: [vendorId], references: [id], onDelete: SetNull)
+  events     WorkOrderEvent[]
+  quotes     VendorQuote[]
+  expenses   Expense[]
+  rating     VendorRating?
+  invoices   Invoice[]
+
+  @@index([unitId])
+  @@index([propertyId])
+  @@index([tenantId])
+  @@index([vendorId])
+  @@index([status])
+  @@index([priority])
+  @@index([category])
+  @@index([createdAt])
+  @@map("work_orders")
+}
+
+model WorkOrderEvent {
+  id          String             @id @default(uuid())
+  workOrderId String             @map("work_order_id")
+  type        WorkOrderEventType
+  actorId     String?            @map("actor_id")
+  body        String
+  metadata    Json?
+  isInternal  Boolean            @default(false) @map("is_internal")
+  createdAt   DateTime           @default(now()) @map("created_at")
+
+  workOrder WorkOrder @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+  actor     User?     @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([workOrderId, createdAt])
+  @@index([isInternal])
+  @@map("work_order_events")
+}
+
+model VendorQuote {
+  id          String            @id @default(uuid())
+  workOrderId String            @map("work_order_id")
+  vendorId    String            @map("vendor_id")
+  /// Money convention: integer minor units / cents.
+  amount      Int
+  description String
+  validUntil  DateTime          @map("valid_until") @db.Date
+  status      VendorQuoteStatus @default(PENDING)
+  createdAt   DateTime          @default(now()) @map("created_at")
+  updatedAt   DateTime          @updatedAt @map("updated_at")
+
+  workOrder WorkOrder @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+  vendor    Vendor    @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+
+  @@index([workOrderId])
+  @@index([vendorId])
+  @@index([status])
+  @@index([validUntil])
+  @@map("vendor_quotes")
+}
+
+/// Note: PostgreSQL partial unique index enforces at most ONE active RECORDED expense per work order
+/// while allowing immutable REVERSED history rows on cost adjustment / reopen / cancel:
+///   CREATE UNIQUE INDEX "expenses_work_order_id_recorded_idx"
+///   ON "expenses" ("work_order_id")
+///   WHERE "work_order_id" IS NOT NULL AND "status" = 'RECORDED';
+model Expense {
+  id                String              @id @default(uuid())
+  propertyId        String              @map("property_id")
+  unitId            String?             @map("unit_id")
+  workOrderId       String?             @map("work_order_id")
+  category          MaintenanceCategory
+  description       String
+  /// Money convention: integer minor units / cents.
+  amount            Int
+  expenseDate       DateTime            @map("expense_date") @db.Date
+  costBorneBy       CostBorneBy         @map("cost_borne_by")
+  status            ExpenseStatus       @default(RECORDED)
+  recordedById      String?             @map("recorded_by_id")
+  reversedAt        DateTime?           @map("reversed_at")
+  reversalReason    String?             @map("reversal_reason")
+  replacesExpenseId String?             @map("replaces_expense_id")
+  createdAt         DateTime            @default(now()) @map("created_at")
+  updatedAt         DateTime            @updatedAt @map("updated_at")
+
+  property        Property   @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+  unit            Unit?      @relation(fields: [unitId], references: [id], onDelete: SetNull)
+  workOrder       WorkOrder? @relation(fields: [workOrderId], references: [id], onDelete: SetNull)
+  recordedBy      User?      @relation(fields: [recordedById], references: [id], onDelete: SetNull)
+  replacesExpense Expense?   @relation("ExpenseReplacements", fields: [replacesExpenseId], references: [id], onDelete: SetNull)
+  replacements    Expense[]  @relation("ExpenseReplacements")
+
+  @@index([propertyId])
+  @@index([unitId])
+  @@index([workOrderId])
+  @@index([category])
+  @@index([costBorneBy])
+  @@index([expenseDate])
+  @@index([status])
+  @@map("expenses")
+}
+
+model VendorRating {
+  id          String   @id @default(uuid())
+  workOrderId String   @unique @map("work_order_id")
+  vendorId    String   @map("vendor_id")
+  rating      Int
+  comment     String?
+  ratedById   String?  @map("rated_by_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  workOrder WorkOrder @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+  vendor    Vendor    @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  ratedBy   User?     @relation(fields: [ratedById], references: [id], onDelete: SetNull)
+
+  @@index([vendorId])
+  @@map("vendor_ratings")
 }
 
 model StaffProfile {

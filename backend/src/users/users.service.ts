@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Prisma, Role, UserStatus } from '@prisma/client';
+import { MaintenanceCategory, Prisma, Role, UserStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { AuditAction } from '../audit/audit.actions';
@@ -392,17 +392,24 @@ export class UsersService {
           },
         });
         break;
-      case Role.VENDOR:
+      case Role.VENDOR: {
+        const normalizedCategory = dto.category?.trim().toUpperCase();
+        const validCategory =
+          normalizedCategory &&
+          Object.values(MaintenanceCategory).includes(normalizedCategory as MaintenanceCategory)
+            ? (normalizedCategory as MaintenanceCategory)
+            : MaintenanceCategory.GENERAL;
         await tx.vendor.create({
           data: {
             userId,
             name: dto.name,
             phone: dto.phone ?? null,
             email,
-            category: dto.category ?? null,
+            category: validCategory,
           },
         });
         break;
+      }
       case Role.ADMIN:
       case Role.PROPERTY_MANAGER:
       case Role.ACCOUNTANT:

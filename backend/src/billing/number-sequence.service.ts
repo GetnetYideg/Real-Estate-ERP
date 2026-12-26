@@ -29,4 +29,12 @@ export class NumberSequenceService {
     const seq = rows[0]?.nextval ?? 1n;
     return `${prefix}-${year}-${seq.toString().padStart(6, '0')}`;
   }
+
+  async nextWorkOrderNumber(tx: Prisma.TransactionClient, year: number): Promise<string> {
+    const rows = await tx.$queryRaw<Array<{ nextval: bigint }>>`
+      SELECT nextval('work_order_number_seq') AS nextval
+    `;
+    const seq = rows[0]?.nextval ?? 1n;
+    return `WO-${year}-${seq.toString().padStart(6, '0')}`;
+  }
 }

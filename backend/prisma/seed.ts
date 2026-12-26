@@ -1,10 +1,13 @@
 import {
+  CostBorneBy,
   DepositStatus,
+  ExpenseStatus,
   InvoiceLineType,
   InvoiceStatus,
   InvoiceType,
   LateFeeType,
   LeaseStatus,
+  MaintenanceCategory,
   ManagementFeeType,
   PaymentMethod,
   PaymentStatus,
@@ -14,6 +17,10 @@ import {
   ScreeningStatus,
   UnitStatus,
   UserStatus,
+  VendorQuoteStatus,
+  WorkOrderEventType,
+  WorkOrderPriority,
+  WorkOrderStatus,
 } from '@prisma/client';
 import * as argon2 from 'argon2';
 
@@ -1132,10 +1139,637 @@ async function seedDemoBilling(adminId: string): Promise<void> {
   console.log('Seeded BillingSettings, demo invoices (all statuses), payments, and tenant credit.');
 }
 
+async function seedDemoMaintenance(adminId: string): Promise<void> {
+  await prisma.maintenanceSettings.upsert({
+    where: { id: 'default' },
+    update: {},
+    create: {
+      id: 'default',
+      ownerApprovalThreshold: 50000,
+      slaEmergencyHours: 4,
+      slaHighHours: 24,
+      slaMediumHours: 72,
+      slaLowHours: 168,
+      unreviewedCompletionDays: 7,
+      tenantChargeDueDays: 14,
+    },
+  });
+
+  const existingWoCount = await prisma.workOrder.count();
+  if (existingWoCount > 0) {
+    console.log(`Seed skipped: ${existingWoCount} work order(s) already exist.`);
+    return;
+  }
+
+  const demoPassword = process.env.SEED_DEMO_PASSWORD || 'DemoPass123!Erp';
+  const passwordHash = await argon2.hash(demoPassword, { type: argon2.argon2id });
+
+  const ensurePortalVendor = async (spec: {
+    email: string;
+    name: string;
+    companyName: string;
+    contactName: string;
+    phone: string;
+    category: MaintenanceCategory;
+    serviceAreas: string[];
+    hourlyRate: number;
+    notes: string;
+  }) => {
+    const existing = await prisma.user.findUnique({
+      where: { email: spec.email },
+      include: { vendorProfile: true },
+    });
+    if (existing?.vendorProfile) return existing.vendorProfile;
+    const user = await prisma.user.create({
+      data: {
+        email: spec.email,
+        passwordHash,
+        role: Role.VENDOR,
+        status: UserStatus.ACTIVE,
+        createdById: adminId,
+        vendorProfile: {
+          create: {
+            name: spec.name,
+            companyName: spec.companyName,
+            contactName: spec.contactName,
+            phone: spec.phone,
+            email: spec.email,
+            category: spec.category,
+            serviceAreas: spec.serviceAreas,
+            hourlyRate: spec.hourlyRate,
+            isActive: true,
+            notes: spec.notes,
+          },
+        },
+      },
+      include: { vendorProfile: true },
+    });
+    return user.vendorProfile!;
+  };
+
+  const ensureOfflineVendor = async (spec: {
+    name: string;
+    companyName: string;
+    contactName: string;
+    phone: string;
+    email: string | null;
+    category: MaintenanceCategory;
+    serviceAreas: string[];
+    hourlyRate: number;
+    notes: string;
+  }) => {
+    const existing = await prisma.vendor.findFirst({ where: { name: spec.name, deletedAt: null } });
+    if (existing) return existing;
+    return prisma.vendor.create({
+      data: {
+        ...spec,
+        userId: null,
+        isActive: true,
+      },
+    });
+  };
+
+  const vPlumb = await ensurePortalVendor({
+    email: 'vendor1@realestate-erp.local',
+    name: 'FlowRight Plumbing',
+    companyName: 'FlowRight Plumbing LLC',
+    contactName: 'Sam Rivera',
+    phone: '+15550400001',
+    category: MaintenanceCategory.PLUMBING,
+    serviceAreas: ['Downtown', 'Eastside'],
+    hourlyRate: 11000,
+    notes: '24/7 emergency leak response.',
+  });
+  const vElec = await ensurePortalVendor({
+    email: 'vendor2@realestate-erp.local',
+    name: 'BrightSpark Electric',
+    companyName: 'BrightSpark Electrical Inc.',
+    contactName: 'Dana Chen',
+    phone: '+15550400002',
+    category: MaintenanceCategory.ELECTRICAL,
+    serviceAreas: ['Downtown', 'Northgate'],
+    hourlyRate: 12500,
+    notes: 'Licensed commercial & residential electricians.',
+  });
+  const vHvac = await ensureOfflineVendor({
+    name: 'ArcticAir HVAC',
+    companyName: 'ArcticAir Heating & Cooling',
+    contactName: 'Tom Brooks',
+    phone: '+15550400003',
+    email: 'dispatch@arcticair.local',
+    category: MaintenanceCategory.HVAC,
+    serviceAreas: ['Downtown', 'Westside'],
+    hourlyRate: 13500,
+    notes: 'Phone dispatch preferred; handles rooftop units.',
+  });
+  const vClean = await ensureOfflineVendor({
+    name: 'FreshTurn Cleaning',
+    companyName: 'FreshTurn Services',
+    contactName: 'Lina Patel',
+    phone: '+15550400004',
+    email: null,
+    category: MaintenanceCategory.CLEANING,
+    serviceAreas: ['Eastside', 'Westside'],
+    hourlyRate: 6500,
+    notes: 'Phone-only contractor for turnover cleanings.',
+  });
+  const vPaint = await ensureOfflineVendor({
+    name: 'CoatPro Painting',
+    companyName: 'CoatPro Interiors',
+    contactName: 'Marco Diaz',
+    phone: '+15550400005',
+    email: null,
+    category: MaintenanceCategory.PAINTING,
+    serviceAreas: ['Downtown', 'Eastside'],
+    hourlyRate: 7500,
+    notes: 'Phone-only painter.',
+  });
+  const vGen = await ensureOfflineVendor({
+    name: 'HandyAll Repairs',
+    companyName: 'HandyAll Maintenance Co.',
+    contactName: 'Greg Mills',
+    phone: '+15550400006',
+    email: 'greg@handyall.local',
+    category: MaintenanceCategory.GENERAL,
+    serviceAreas: ['All Areas'],
+    hourlyRate: 8500,
+    notes: 'General handyman and lock repairs.',
+  });
+
+  const findUnit = (propertyName: string, unitNumber: string) =>
+    prisma.unit.findFirst({
+      where: { unitNumber, deletedAt: null, property: { name: propertyName, deletedAt: null } },
+    });
+
+  const u101 = await findUnit('Oakwood Residences', '101');
+  const u201 = await findUnit('Oakwood Residences', '201');
+  const u1A = await findUnit('Maple Court', '1A');
+  const u2A = await findUnit('Harborview Lofts', '2A');
+  const u3A = await findUnit('Harborview Lofts', '3A');
+  const u4A = await findUnit('Harborview Lofts', '4A');
+
+  const managerUser = await prisma.user.findUnique({
+    where: { email: 'manager@realestate-erp.local' },
+  });
+  const managerId = managerUser?.id ?? adminId;
+
+  const tenant1 = await prisma.user.findUnique({
+    where: { email: 'tenant1@realestate-erp.local' },
+    include: { tenantProfile: true },
+  });
+  const tenant2 = await prisma.user.findUnique({
+    where: { email: 'tenant2@realestate-erp.local' },
+    include: { tenantProfile: true },
+  });
+  const t1Id = tenant1?.tenantProfile?.id ?? null;
+  const t2Id = tenant2?.tenantProfile?.id ?? null;
+
+  if (!u101 || !u201 || !u1A || !u2A || !u3A || !u4A) {
+    console.log('Seed skipped: required demo units missing for maintenance seed.');
+    return;
+  }
+
+  const year = new Date().getUTCFullYear();
+  let woSeq = 1;
+  const nextWo = () => `WO-${year}-${String(woSeq++).padStart(6, '0')}`;
+
+  await prisma.$transaction(async (tx) => {
+    // 1. CLOSED - OWNER-borne (plumbing repair on u101) + rated
+    const wo1 = await tx.workOrder.create({
+      data: {
+        workOrderNumber: nextWo(),
+        unitId: u101.id,
+        propertyId: u101.propertyId,
+        tenantId: t1Id,
+        createdById: tenant1?.id ?? managerId,
+        title: 'Kitchen sink P-trap leak',
+        description: 'Steady drip under the kitchen sink cabinet.',
+        category: MaintenanceCategory.PLUMBING,
+        priority: WorkOrderPriority.HIGH,
+        status: WorkOrderStatus.CLOSED,
+        vendorId: vPlumb.id,
+        assignedAt: utcDateOffset(-58),
+        scheduledFor: utcDateOffset(-57),
+        startedAt: utcDateOffset(-57),
+        completedAt: utcDateOffset(-56),
+        closedAt: utcDateOffset(-55),
+        estimatedCost: 22000,
+        actualCost: 24500,
+        costBorneBy: CostBorneBy.OWNER,
+        costBorneReason: 'Normal wear on plumbing fixture',
+        completionNotes: 'Replaced P-trap and supply washer.',
+        events: {
+          create: [
+            {
+              type: WorkOrderEventType.CREATED,
+              actorId: tenant1?.id ?? managerId,
+              body: 'Work order created.',
+            },
+            {
+              type: WorkOrderEventType.ASSIGNED,
+              actorId: managerId,
+              body: `Assigned to ${vPlumb.name}.`,
+            },
+            {
+              type: WorkOrderEventType.COMMENT,
+              actorId: managerId,
+              body: 'Owner notified of repair.',
+              isInternal: true,
+            },
+            {
+              type: WorkOrderEventType.COST_RECORDED,
+              actorId: managerId,
+              body: 'Expense recorded: $245.00 (OWNER).',
+            },
+          ],
+        },
+      },
+    });
+    await tx.expense.create({
+      data: {
+        propertyId: u101.propertyId,
+        unitId: u101.id,
+        workOrderId: wo1.id,
+        category: MaintenanceCategory.PLUMBING,
+        description: 'Kitchen sink P-trap leak',
+        amount: 24500,
+        expenseDate: utcDateOffset(-56),
+        costBorneBy: CostBorneBy.OWNER,
+        status: ExpenseStatus.RECORDED,
+        recordedById: managerId,
+      },
+    });
+    await tx.vendorRating.create({
+      data: {
+        workOrderId: wo1.id,
+        vendorId: vPlumb.id,
+        rating: 5,
+        comment: 'Fast response and spotless cleanup.',
+        ratedById: tenant1?.id ?? managerId,
+      },
+    });
+
+    // 2. CLOSED - TENANT-borne (damaged disposal) + matching OTHER invoice
+    const wo2 = await tx.workOrder.create({
+      data: {
+        workOrderNumber: nextWo(),
+        unitId: u201.id,
+        propertyId: u201.propertyId,
+        tenantId: t2Id,
+        createdById: tenant2?.id ?? managerId,
+        title: 'Jammed garbage disposal',
+        description: 'Unit stopped working after metal utensil dropped inside.',
+        category: MaintenanceCategory.PLUMBING,
+        priority: WorkOrderPriority.MEDIUM,
+        status: WorkOrderStatus.CLOSED,
+        vendorId: vPlumb.id,
+        assignedAt: utcDateOffset(-40),
+        startedAt: utcDateOffset(-39),
+        completedAt: utcDateOffset(-38),
+        closedAt: utcDateOffset(-37),
+        estimatedCost: 18000,
+        actualCost: 18500,
+        costBorneBy: CostBorneBy.TENANT,
+        costBorneReason: 'Tenant negligence (foreign object)',
+        completionNotes: 'Cleared jam and replaced flange seal.',
+      },
+    });
+    await tx.expense.create({
+      data: {
+        propertyId: u201.propertyId,
+        unitId: u201.id,
+        workOrderId: wo2.id,
+        category: MaintenanceCategory.PLUMBING,
+        description: 'Jammed garbage disposal',
+        amount: 18500,
+        expenseDate: utcDateOffset(-38),
+        costBorneBy: CostBorneBy.TENANT,
+        status: ExpenseStatus.RECORDED,
+        recordedById: managerId,
+      },
+    });
+    if (t2Id) {
+      const t2Lease = await tx.lease.findFirst({
+        where: { tenantId: t2Id, status: { in: [LeaseStatus.ACTIVE, LeaseStatus.EXPIRING] } },
+      });
+      if (t2Lease) {
+        const invNumRows = await tx.$queryRaw<Array<{ nextval: bigint }>>`
+          SELECT nextval('invoice_number_seq') AS nextval
+        `;
+        const invNum = `INV-${year}-${(invNumRows[0]?.nextval ?? 100n).toString().padStart(6, '0')}`;
+        const maintInv = await tx.invoice.create({
+          data: {
+            invoiceNumber: invNum,
+            leaseId: t2Lease.id,
+            workOrderId: wo2.id,
+            periodStart: utcDateOffset(-37),
+            periodEnd: utcDateOffset(-37),
+            issueDate: utcDateOffset(-37),
+            dueDate: utcDateOffset(-23),
+            amount: 18500,
+            lateFeeAmount: 0,
+            totalAmount: 18500,
+            paidAmount: 0,
+            balance: 18500,
+            status: InvoiceStatus.ISSUED,
+            type: InvoiceType.OTHER,
+            lines: {
+              create: {
+                description: `Maintenance charge (${wo2.workOrderNumber}): ${wo2.title}`,
+                amount: 18500,
+                type: InvoiceLineType.MAINTENANCE_CHARGE,
+              },
+            },
+          },
+        });
+        await tx.workOrder.update({
+          where: { id: wo2.id },
+          data: { tenantChargeInvoiceId: maintInv.id },
+        });
+      }
+    }
+    await tx.vendorRating.create({
+      data: {
+        workOrderId: wo2.id,
+        vendorId: vPlumb.id,
+        rating: 4,
+        comment: 'Good work.',
+        ratedById: managerId,
+      },
+    });
+
+    // 3. COMPLETED - COMPANY-borne (re-keying common lock mistake)
+    const wo3 = await tx.workOrder.create({
+      data: {
+        workOrderNumber: nextWo(),
+        unitId: u1A.id,
+        propertyId: u1A.propertyId,
+        createdById: managerId,
+        title: 'Mailbox lock replacement',
+        description: 'Replace sticking mailbox cylinder damaged during turnover.',
+        category: MaintenanceCategory.GENERAL,
+        priority: WorkOrderPriority.LOW,
+        status: WorkOrderStatus.COMPLETED,
+        vendorId: vGen.id,
+        assignedAt: utcDateOffset(-12),
+        startedAt: utcDateOffset(-11),
+        completedAt: utcDateOffset(-10),
+        estimatedCost: 9500,
+        actualCost: 9500,
+        costBorneBy: CostBorneBy.COMPANY,
+        costBorneReason: 'Damaged by management key copy',
+        completionNotes: 'Installed new lock cylinder and delivered 2 keys.',
+      },
+    });
+    await tx.expense.create({
+      data: {
+        propertyId: u1A.propertyId,
+        unitId: u1A.id,
+        workOrderId: wo3.id,
+        category: MaintenanceCategory.GENERAL,
+        description: 'Mailbox lock replacement',
+        amount: 9500,
+        expenseDate: utcDateOffset(-10),
+        costBorneBy: CostBorneBy.COMPANY,
+        status: ExpenseStatus.RECORDED,
+        recordedById: managerId,
+      },
+    });
+
+    // Recurring PLUMBING issues on u101 (wo1 above + 2 more within 90 days = 3!)
+    await tx.workOrder.create({
+      data: {
+        workOrderNumber: nextWo(),
+        unitId: u101.id,
+        propertyId: u101.propertyId,
+        tenantId: t1Id,
+        createdById: tenant1?.id ?? managerId,
+        title: 'Bathroom faucet slow drip',
+        description: 'Hot water handle drips constantly.',
+        category: MaintenanceCategory.PLUMBING,
+        priority: WorkOrderPriority.LOW,
+        status: WorkOrderStatus.COMPLETED,
+        vendorId: vPlumb.id,
+        assignedAt: utcDateOffset(-25),
+        startedAt: utcDateOffset(-24),
+        completedAt: utcDateOffset(-22),
+        actualCost: 12000,
+        costBorneBy: CostBorneBy.OWNER,
+      },
+    });
+    await tx.workOrder.create({
+      data: {
+        workOrderNumber: nextWo(),
+        unitId: u101.id,
+        propertyId: u101.propertyId,
+        tenantId: t1Id,
+        createdById: tenant1?.id ?? managerId,
+        title: 'Running toilet tank',
+        description: 'Flapper valve fails to seal intermittently.',
+        category: MaintenanceCategory.PLUMBING,
+        priority: WorkOrderPriority.MEDIUM,
+        status: WorkOrderStatus.OPEN,
+      },
+    });
+
+    // IN_PROGRESS with unit downtime on u4A (already UNDER_MAINTENANCE in seed)
+    await tx.workOrder.create({
+      data: {
+        workOrderNumber: nextWo(),
+        unitId: u4A.id,
+        propertyId: u4A.propertyId,
+        createdById: managerId,
+        title: 'Full interior repaint',
+        description: 'Turnover repainting of living room and bedrooms.',
+        category: MaintenanceCategory.PAINTING,
+        priority: WorkOrderPriority.MEDIUM,
+        status: WorkOrderStatus.IN_PROGRESS,
+        vendorId: vPaint.id,
+        assignedAt: utcDateOffset(-6),
+        scheduledFor: utcDateOffset(-4),
+        startedAt: utcDateOffset(-3),
+        estimatedCost: 145000,
+        requiresUnitDowntime: true,
+        ownerApprovedAt: utcDateOffset(-5),
+        ownerApprovedById: adminId,
+      },
+    });
+
+    // Quotes demo (one PENDING, one ACCEPTED, one REJECTED)
+    const woQuotes = await tx.workOrder.create({
+      data: {
+        workOrderNumber: nextWo(),
+        unitId: u2A.id,
+        propertyId: u2A.propertyId,
+        createdById: managerId,
+        title: 'HVAC compressor replacement',
+        description: 'Unit cooling degraded; compressor drawing high amps.',
+        category: MaintenanceCategory.HVAC,
+        priority: WorkOrderPriority.HIGH,
+        status: WorkOrderStatus.ASSIGNED,
+        vendorId: vHvac.id,
+        assignedAt: utcDateOffset(-2),
+        scheduledFor: utcDateOffset(2),
+        estimatedCost: 185000,
+      },
+    });
+    await tx.vendorQuote.createMany({
+      data: [
+        {
+          workOrderId: woQuotes.id,
+          vendorId: vHvac.id,
+          amount: 185000,
+          description: 'OEM compressor + recharge + labor.',
+          validUntil: utcDateOffset(20),
+          status: VendorQuoteStatus.ACCEPTED,
+        },
+        {
+          workOrderId: woQuotes.id,
+          vendorId: vGen.id,
+          amount: 215000,
+          description: 'Third-party HVAC subcontract.',
+          validUntil: utcDateOffset(15),
+          status: VendorQuoteStatus.REJECTED,
+        },
+      ],
+    });
+
+    // Additional work orders covering remaining statuses & priorities
+    const woOpenEmerg = await tx.workOrder.create({
+      data: {
+        workOrderNumber: nextWo(),
+        unitId: u3A.id,
+        propertyId: u3A.propertyId,
+        createdById: managerId,
+        title: 'Main breaker tripping repeatedly',
+        description: 'Partial power outage affecting kitchen circuit.',
+        category: MaintenanceCategory.ELECTRICAL,
+        priority: WorkOrderPriority.EMERGENCY,
+        status: WorkOrderStatus.OPEN,
+        emergencyConfirmed: true,
+      },
+    });
+    await tx.vendorQuote.create({
+      data: {
+        workOrderId: woOpenEmerg.id,
+        vendorId: vElec.id,
+        amount: 42000,
+        description: 'Emergency breaker panel diagnostic & replacement.',
+        validUntil: utcDateOffset(10),
+        status: VendorQuoteStatus.PENDING,
+      },
+    });
+
+    const extraSpecs: Array<{
+      unit: typeof u101;
+      title: string;
+      category: MaintenanceCategory;
+      priority: WorkOrderPriority;
+      status: WorkOrderStatus;
+      vendorId?: string;
+      reason?: string;
+    }> = [
+      {
+        unit: u1A,
+        title: 'Hallway light fixture flicker',
+        category: MaintenanceCategory.ELECTRICAL,
+        priority: WorkOrderPriority.MEDIUM,
+        status: WorkOrderStatus.OPEN,
+      },
+      {
+        unit: u2A,
+        title: 'Deep clean balcony glass',
+        category: MaintenanceCategory.CLEANING,
+        priority: WorkOrderPriority.LOW,
+        status: WorkOrderStatus.ASSIGNED,
+        vendorId: vClean.id,
+      },
+      {
+        unit: u3A,
+        title: 'Loose kitchen cabinet hinge',
+        category: MaintenanceCategory.CARPENTRY,
+        priority: WorkOrderPriority.LOW,
+        status: WorkOrderStatus.OPEN,
+      },
+      {
+        unit: u201,
+        title: 'Preventative pest treatment',
+        category: MaintenanceCategory.PEST_CONTROL,
+        priority: WorkOrderPriority.LOW,
+        status: WorkOrderStatus.ASSIGNED,
+        vendorId: vGen.id,
+      },
+      {
+        unit: u1A,
+        title: 'Touch up entryway scuff marks',
+        category: MaintenanceCategory.PAINTING,
+        priority: WorkOrderPriority.LOW,
+        status: WorkOrderStatus.CANCELLED,
+        reason: 'Duplicate request',
+      },
+      {
+        unit: u2A,
+        title: 'AC filter replacement',
+        category: MaintenanceCategory.HVAC,
+        priority: WorkOrderPriority.LOW,
+        status: WorkOrderStatus.CLOSED,
+        vendorId: vHvac.id,
+      },
+      {
+        unit: u3A,
+        title: 'Window caulking draft',
+        category: MaintenanceCategory.OTHER,
+        priority: WorkOrderPriority.MEDIUM,
+        status: WorkOrderStatus.IN_PROGRESS,
+        vendorId: vGen.id,
+      },
+    ];
+
+    for (const s of extraSpecs) {
+      await tx.workOrder.create({
+        data: {
+          workOrderNumber: nextWo(),
+          unitId: s.unit.id,
+          propertyId: s.unit.propertyId,
+          createdById: managerId,
+          title: s.title,
+          description: `${s.title} — seeded demo work order.`,
+          category: s.category,
+          priority: s.priority,
+          status: s.status,
+          vendorId: s.vendorId ?? null,
+          assignedAt: s.vendorId ? utcDateOffset(-5) : null,
+          startedAt:
+            s.status === WorkOrderStatus.IN_PROGRESS || s.status === WorkOrderStatus.CLOSED
+              ? utcDateOffset(-4)
+              : null,
+          completedAt: s.status === WorkOrderStatus.CLOSED ? utcDateOffset(-2) : null,
+          closedAt: s.status === WorkOrderStatus.CLOSED ? utcDateOffset(-1) : null,
+          cancelledAt: s.status === WorkOrderStatus.CANCELLED ? utcDateOffset(-3) : null,
+          cancellationReason: s.reason ?? null,
+        },
+      });
+    }
+
+    // Sync cached vendor rating for FlowRight Plumbing (ratings: 5 and 4 -> avg 4.50, count 2)
+    await tx.vendor.update({
+      where: { id: vPlumb.id },
+      data: { averageRating: '4.50', ratingCount: 2 },
+    });
+
+    await tx.$executeRawUnsafe(`SELECT setval('work_order_number_seq', ${woSeq}, false)`);
+  });
+
+  console.log(
+    'Seeded MaintenanceSettings, 6 vendors, 15 work orders, quotes, ratings, and expenses.',
+  );
+}
+
 async function main(): Promise<void> {
   const adminId = await ensureAdmin();
   await seedDemoData(adminId);
   await seedDemoBilling(adminId);
+  await seedDemoMaintenance(adminId);
 }
 
 main()
