@@ -39,12 +39,13 @@ export class DocumentsController {
   constructor(private readonly documentsService: DocumentsService) {}
 
   @Post()
-  @Roles(Role.ADMIN, Role.PROPERTY_MANAGER)
+  @Roles(Role.ADMIN, Role.PROPERTY_MANAGER, Role.TENANT, Role.VENDOR)
   @UseInterceptors(FileInterceptor('file'))
   @HttpCode(HttpStatus.CREATED)
   @ApiConsumes('multipart/form-data')
   @ApiOperation({
-    summary: 'Upload a document (pdf, jpg, png, webp; verified by magic bytes; staff only)',
+    summary:
+      'Upload a document (pdf, jpg, png, webp; verified by magic bytes). TENANT/VENDOR allowed only on their own/assigned WORK_ORDER.',
   })
   @ApiBody({
     schema: {
@@ -76,7 +77,7 @@ export class DocumentsController {
   }
 
   @Get()
-  @Roles(Role.ADMIN, Role.PROPERTY_MANAGER, Role.ACCOUNTANT, Role.OWNER, Role.TENANT)
+  @Roles(Role.ADMIN, Role.PROPERTY_MANAGER, Role.ACCOUNTANT, Role.OWNER, Role.TENANT, Role.VENDOR)
   @ApiOperation({ summary: 'List documents for an entity (ownership-checked)' })
   @ApiResponse({ status: 200, description: 'Document metadata list' })
   @ApiResponse({ status: 403, description: 'Forbidden' })
@@ -89,7 +90,7 @@ export class DocumentsController {
   }
 
   @Get(':id/download')
-  @Roles(Role.ADMIN, Role.PROPERTY_MANAGER, Role.ACCOUNTANT, Role.OWNER, Role.TENANT)
+  @Roles(Role.ADMIN, Role.PROPERTY_MANAGER, Role.ACCOUNTANT, Role.OWNER, Role.TENANT, Role.VENDOR)
   @ApiOperation({ summary: 'Download a document stream (authenticated & ownership-checked)' })
   @ApiResponse({ status: 200, description: 'Binary file stream' })
   @ApiResponse({ status: 403, description: 'Forbidden' })

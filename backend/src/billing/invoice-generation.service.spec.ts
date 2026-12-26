@@ -56,7 +56,7 @@ describe('computeDueBillingPeriods', () => {
 
 describe('InvoiceGenerationService.runDaily', () => {
   const txMock = {
-    invoice: { findUnique: jest.fn(), create: jest.fn(), update: jest.fn() },
+    invoice: { findFirst: jest.fn(), create: jest.fn(), update: jest.fn() },
     tenantCredit: { findMany: jest.fn(), update: jest.fn() },
     tenantCreditApplication: { create: jest.fn() },
   };
@@ -124,7 +124,7 @@ describe('InvoiceGenerationService.runDaily', () => {
       },
     ]);
 
-    txMock.invoice.findUnique.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('boom'));
+    txMock.invoice.findFirst.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('boom'));
     txMock.invoice.create.mockResolvedValueOnce({
       id: 'inv-1',
       invoiceNumber: 'INV-2027-000001',

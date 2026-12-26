@@ -443,71 +443,86 @@ export class PaymentsService implements PaymentRecorder {
     requester: AuthenticatedUser,
     meta: RequestMeta = {},
   ): Promise<InvoiceView> {
-    const txOutcome = await this.prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM "invoices" WHERE id = ${invoiceId} FOR UPDATE`;
-
-      const invoice = await tx.invoice.findUnique({ where: { id: invoiceId } });
-      if (!invoice) {
-        throw new NotFoundException('Invoice not found.');
-      }
-
-      assertInvoiceTransition(invoice.status, InvoiceStatus.VOID);
-
-      const completedPayments = await tx.payment.count({
-        where: { invoiceId: invoice.id, status: PaymentStatus.COMPLETED },
-      });
-      if (completedPayments > 0) {
-        throw new ConflictException(
-          'Cannot void an invoice that has completed payments. Reverse payments first.',
-        );
-      }
-
-      const activeCredits = await tx.tenantCreditApplication.count({
-        where: { invoiceId: invoice.id, reversedAt: null },
-      });
-      if (activeCredits > 0) {
-        throw new ConflictException('Cannot void an invoice with applied tenant credits.');
-      }
-
-      const updated = await tx.invoice.update({
-        where: { id: invoice.id },
-        data: {
-          status: InvoiceStatus.VOID,
-          balance: 0,
-          voidedAt: new Date(),
-          voidReason: reason,
-        },
-        select: INVOICE_SELECT,
-      });
-
-      await this.auditService.log(
-        {
-          userId: requester.id,
-          action: AuditAction.INVOICE_VOIDED,
-          entity: 'Invoice',
-          entityId: invoice.id,
-          before: { status: invoice.status, balance: invoice.balance },
-          after: { status: InvoiceStatus.VOID, balance: 0, reason },
-          ipAddress: meta.ipAddress,
-          userAgent: meta.userAgent,
-        },
-        tx,
-      );
-
-      const event: InvoiceVoidedEvent = {
-        invoiceId: updated.id,
-        invoiceNumber: updated.invoiceNumber,
-        leaseId: updated.leaseId,
-        type: updated.type,
-        amount: updated.totalAmount,
-        reason,
-      };
-
-      return { invoice: updated, event };
-    });
+    const txOutcome = await this.prisma.$transaction((tx) =>
+      this.voidInvoiceInTx(tx, invoiceId, reason, requester.id, meta),
+    );
 
     this.eventEmitter.emit(BillingEvent.INVOICE_VOIDED, txOutcome.event);
     return txOutcome.invoice;
+  }
+
+  /**
+   * Reusable transactional void helper (also used by Phase 5 Maintenance when reversing
+   * unpaid tenant-borne maintenance charges). Returns the InvoiceVoidedEvent so callers
+   * emit strictly AFTER the outer transaction commits.
+   */
+  async voidInvoiceInTx(
+    tx: Prisma.TransactionClient,
+    invoiceId: string,
+    reason: string,
+    actorUserId: string | null,
+    meta: RequestMeta = {},
+  ): Promise<{ invoice: InvoiceView; event: InvoiceVoidedEvent }> {
+    await tx.$queryRaw`SELECT id FROM "invoices" WHERE id = ${invoiceId} FOR UPDATE`;
+
+    const invoice = await tx.invoice.findUnique({ where: { id: invoiceId } });
+    if (!invoice) {
+      throw new NotFoundException('Invoice not found.');
+    }
+
+    assertInvoiceTransition(invoice.status, InvoiceStatus.VOID);
+
+    const completedPayments = await tx.payment.count({
+      where: { invoiceId: invoice.id, status: PaymentStatus.COMPLETED },
+    });
+    if (completedPayments > 0) {
+      throw new ConflictException(
+        'Cannot void an invoice that has completed payments. Reverse payments first.',
+      );
+    }
+
+    const activeCredits = await tx.tenantCreditApplication.count({
+      where: { invoiceId: invoice.id, reversedAt: null },
+    });
+    if (activeCredits > 0) {
+      throw new ConflictException('Cannot void an invoice with applied tenant credits.');
+    }
+
+    const updated = await tx.invoice.update({
+      where: { id: invoice.id },
+      data: {
+        status: InvoiceStatus.VOID,
+        balance: 0,
+        voidedAt: new Date(),
+        voidReason: reason,
+      },
+      select: INVOICE_SELECT,
+    });
+
+    await this.auditService.log(
+      {
+        userId: actorUserId,
+        action: AuditAction.INVOICE_VOIDED,
+        entity: 'Invoice',
+        entityId: invoice.id,
+        before: { status: invoice.status, balance: invoice.balance },
+        after: { status: InvoiceStatus.VOID, balance: 0, reason },
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+      },
+      tx,
+    );
+
+    const event: InvoiceVoidedEvent = {
+      invoiceId: updated.id,
+      invoiceNumber: updated.invoiceNumber,
+      leaseId: updated.leaseId,
+      type: updated.type,
+      amount: updated.totalAmount,
+      reason,
+    };
+
+    return { invoice: updated, event };
   }
 
   async waiveLateFee(

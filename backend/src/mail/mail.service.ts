@@ -241,6 +241,136 @@ export class MailService {
     });
   }
 
+  async sendWorkOrderCreatedEmail(params: {
+    to: string;
+    recipientName: string;
+    workOrderNumber: string;
+    title: string;
+    priority: string;
+    propertyName: string;
+    unitNumber: string;
+  }): Promise<boolean> {
+    const isEmergency = params.priority === 'EMERGENCY';
+    const prefix = isEmergency ? '[EMERGENCY] ' : '';
+    const subject = `${prefix}New Work Order ${params.workOrderNumber} — ${params.propertyName} Unit ${params.unitNumber}`;
+    const text = [
+      `Hello ${params.recipientName},`,
+      '',
+      `A ${params.priority} priority work order has been submitted.`,
+      `Number: ${params.workOrderNumber}`,
+      `Property / Unit: ${params.propertyName} — Unit ${params.unitNumber}`,
+      `Title: ${params.title}`,
+    ].join('\n');
+
+    return this.sendMail({
+      to: params.to,
+      subject,
+      text,
+      contextLabel: isEmergency ? 'work-order-created-emergency' : 'work-order-created',
+    });
+  }
+
+  async sendWorkOrderAssignedEmail(params: {
+    to: string;
+    recipientName: string;
+    workOrderNumber: string;
+    title: string;
+    propertyName: string;
+    unitNumber: string;
+    scheduledFor: string | null;
+  }): Promise<boolean> {
+    const subject = `Work Order Assigned ${params.workOrderNumber} — ${params.propertyName} Unit ${params.unitNumber}`;
+    const text = [
+      `Hello ${params.recipientName},`,
+      '',
+      `Work order ${params.workOrderNumber} ("${params.title}") has been assigned.`,
+      `Property / Unit: ${params.propertyName} — Unit ${params.unitNumber}`,
+      params.scheduledFor ? `Scheduled For: ${params.scheduledFor}` : 'Schedule: To be confirmed.',
+    ].join('\n');
+
+    return this.sendMail({
+      to: params.to,
+      subject,
+      text,
+      contextLabel: 'work-order-assigned',
+    });
+  }
+
+  async sendWorkOrderStatusEmail(params: {
+    to: string;
+    recipientName: string;
+    workOrderNumber: string;
+    title: string;
+    status: string;
+    note?: string;
+  }): Promise<boolean> {
+    const subject = `Work Order ${params.workOrderNumber} Update — ${params.status}`;
+    const text = [
+      `Hello ${params.recipientName},`,
+      '',
+      `Work order ${params.workOrderNumber} ("${params.title}") status is now ${params.status}.`,
+      ...(params.note ? ['', params.note] : []),
+    ].join('\n');
+
+    return this.sendMail({
+      to: params.to,
+      subject,
+      text,
+      contextLabel: `work-order-status-${params.status.toLowerCase()}`,
+    });
+  }
+
+  async sendWorkOrderApprovalEmail(params: {
+    to: string;
+    ownerName: string;
+    workOrderNumber: string;
+    title: string;
+    estimatedCostFormatted: string;
+    isEmergencyBypass: boolean;
+  }): Promise<boolean> {
+    const subject = params.isEmergencyBypass
+      ? `[EMERGENCY NOTICE] Work Order ${params.workOrderNumber} Bypassed Approval`
+      : `Approval Required — Work Order ${params.workOrderNumber}`;
+    const text = [
+      `Hello ${params.ownerName},`,
+      '',
+      params.isEmergencyBypass
+        ? `Emergency work order ${params.workOrderNumber} ("${params.title}") bypassed owner approval and may proceed immediately.`
+        : `Work order ${params.workOrderNumber} ("${params.title}") exceeds your approval threshold and requires approval before starting.`,
+      `Estimated Cost: ${params.estimatedCostFormatted}`,
+    ].join('\n');
+
+    return this.sendMail({
+      to: params.to,
+      subject,
+      text,
+      contextLabel: params.isEmergencyBypass ? 'work-order-emergency-owner' : 'work-order-approval',
+    });
+  }
+
+  async sendWorkOrderEscalationEmail(params: {
+    to: string;
+    recipientName: string;
+    workOrderNumber: string;
+    title: string;
+    reason: string;
+  }): Promise<boolean> {
+    const subject = `[SLA ALERT] Work Order ${params.workOrderNumber}`;
+    const text = [
+      `Hello ${params.recipientName},`,
+      '',
+      `Work order ${params.workOrderNumber} ("${params.title}") requires attention.`,
+      `Reason: ${params.reason}`,
+    ].join('\n');
+
+    return this.sendMail({
+      to: params.to,
+      subject,
+      text,
+      contextLabel: 'work-order-escalation',
+    });
+  }
+
   private async sendMail(params: {
     to: string;
     subject: string;

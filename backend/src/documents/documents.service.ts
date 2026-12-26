@@ -95,7 +95,7 @@ export class DocumentsService {
       throw new BadRequestException('File extension does not match its actual content type.');
     }
 
-    await this.assertEntityExistsAndAccessible(dto.entityType, dto.entityId, requester);
+    await this.assertEntityExistsAndAccessible(dto.entityType, dto.entityId, requester, true);
 
     const safeOriginalName = sanitizeDisplayFilename(file.originalname);
     const storedName = `${randomUUID()}.${detected.extension}`;
@@ -220,11 +220,20 @@ export class DocumentsService {
     entityType: DocumentEntityType,
     entityId: string,
     requester: AuthenticatedUser,
+    isUpload = false,
   ): Promise<void> {
     const isStaff =
       requester.role === Role.ADMIN ||
       requester.role === Role.PROPERTY_MANAGER ||
       requester.role === Role.ACCOUNTANT;
+
+    if (
+      isUpload &&
+      (requester.role === Role.TENANT || requester.role === Role.VENDOR) &&
+      entityType !== DocumentEntityType.WORK_ORDER
+    ) {
+      throw new ForbiddenException('Only staff may upload documents for this entity type.');
+    }
 
     switch (entityType) {
       case DocumentEntityType.PROPERTY: {
@@ -276,6 +285,27 @@ export class DocumentsService {
         }
         if (isStaff) return;
         if (requester.role === Role.TENANT && tenant.userId === requester.id) return;
+        throw new ForbiddenException('You do not have permission to access these documents.');
+      }
+
+      case DocumentEntityType.WORK_ORDER: {
+        const wo = await this.prisma.workOrder.findUnique({
+          where: { id: entityId },
+          select: {
+            id: true,
+            tenant: { select: { userId: true } },
+            vendor: { select: { userId: true } },
+            property: { select: { owner: { select: { userId: true } } } },
+          },
+        });
+        if (!wo) {
+          throw new NotFoundException('Work order not found.');
+        }
+        if (isStaff) return;
+        if (requester.role === Role.TENANT && wo.tenant?.userId === requester.id) return;
+        if (requester.role === Role.VENDOR && wo.vendor?.userId === requester.id) return;
+        if (!isUpload && requester.role === Role.OWNER && wo.property.owner.userId === requester.id)
+          return;
         throw new ForbiddenException('You do not have permission to access these documents.');
       }
     }

@@ -393,13 +393,11 @@ export class InvoiceGenerationService {
     today: Date,
     actorUserId: string | null,
   ): Promise<{ event: InvoiceIssuedEvent; balance: number } | null> {
-    const existing = await tx.invoice.findUnique({
+    const existing = await tx.invoice.findFirst({
       where: {
-        leaseId_periodStart_type: {
-          leaseId: lease.id,
-          periodStart: period.periodStart,
-          type: InvoiceType.RENT,
-        },
+        leaseId: lease.id,
+        periodStart: period.periodStart,
+        type: InvoiceType.RENT,
       },
       select: { id: true },
     });
@@ -504,6 +502,134 @@ export class InvoiceGenerationService {
         dueDate: formatCalendarDate(created.dueDate),
       },
       balance: finalBalance,
+    };
+  }
+
+  /**
+   * Creates a one-off OTHER charge invoice (e.g., tenant-borne maintenance charge)
+   * inside the caller's transaction. Returns the InvoiceIssuedEvent so the caller
+   * emits it strictly AFTER the transaction commits.
+   */
+  async createOtherChargeInvoiceInTx(
+    tx: Prisma.TransactionClient,
+    params: {
+      leaseId: string;
+      tenantId: string;
+      workOrderId: string;
+      amount: number;
+      description: string;
+      dueDays: number;
+      lineType?: InvoiceLineType;
+      notes?: string;
+      actorUserId: string | null;
+      today?: Date;
+    },
+  ): Promise<{ event: InvoiceIssuedEvent; balance: number; invoiceNumber: string }> {
+    const today = params.today
+      ? parseCalendarDate(params.today)
+      : getTodayCalendarDate(this.timezone);
+    const settings = await this.billingSettingsService.getSettings();
+    const dueDate = addDays(today, params.dueDays);
+
+    const invoiceNumber = await this.numberSequence.nextInvoiceNumber(
+      tx,
+      settings.invoiceNumberPrefix,
+      today.getUTCFullYear(),
+    );
+
+    const created = await tx.invoice.create({
+      data: {
+        invoiceNumber,
+        leaseId: params.leaseId,
+        workOrderId: params.workOrderId,
+        periodStart: today,
+        periodEnd: today,
+        issueDate: today,
+        dueDate,
+        amount: params.amount,
+        lateFeeAmount: 0,
+        totalAmount: params.amount,
+        paidAmount: 0,
+        balance: params.amount,
+        status: InvoiceStatus.ISSUED,
+        type: InvoiceType.OTHER,
+        notes: params.notes ?? null,
+        lines: {
+          create: {
+            description: params.description,
+            amount: params.amount,
+            type: params.lineType ?? InvoiceLineType.MAINTENANCE_CHARGE,
+          },
+        },
+      },
+    });
+
+    const appliedCredit = await this.applyAvailableCredits(
+      tx,
+      params.tenantId,
+      created.id,
+      created.balance,
+      params.actorUserId,
+    );
+
+    let finalBalance = created.balance;
+    let finalPaid = 0;
+    let finalStatus: InvoiceStatus = InvoiceStatus.ISSUED;
+
+    if (appliedCredit > 0) {
+      finalPaid = appliedCredit;
+      finalBalance = created.totalAmount - appliedCredit;
+      finalStatus = recomputeInvoiceStatus({
+        currentStatus: InvoiceStatus.ISSUED,
+        totalAmount: created.totalAmount,
+        paidAmount: finalPaid,
+        dueDate: created.dueDate,
+        gracePeriodDays: settings.gracePeriodDays,
+        today,
+      });
+
+      await tx.invoice.update({
+        where: { id: created.id },
+        data: {
+          paidAmount: finalPaid,
+          balance: finalBalance,
+          status: finalStatus,
+        },
+      });
+    }
+
+    await this.auditService.log(
+      {
+        userId: params.actorUserId,
+        action: AuditAction.INVOICE_ISSUED,
+        entity: 'Invoice',
+        entityId: created.id,
+        after: {
+          invoiceNumber: created.invoiceNumber,
+          leaseId: params.leaseId,
+          workOrderId: params.workOrderId,
+          type: InvoiceType.OTHER,
+          totalAmount: created.totalAmount,
+          creditApplied: appliedCredit,
+          status: finalStatus,
+          triggeredBy: 'maintenance_charge',
+        },
+      },
+      tx,
+    );
+
+    return {
+      event: {
+        invoiceId: created.id,
+        invoiceNumber: created.invoiceNumber,
+        leaseId: params.leaseId,
+        type: InvoiceType.OTHER,
+        totalAmount: created.totalAmount,
+        issueDate: formatCalendarDate(today),
+        dueDate: formatCalendarDate(created.dueDate),
+      },
+      balance: finalBalance,
+      invoiceNumber: created.invoiceNumber,
     };
   }
 

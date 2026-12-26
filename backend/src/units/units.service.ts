@@ -518,6 +518,59 @@ export class UnitsService {
     );
   }
 
+  /**
+   * Internal service method reserved for the Phase 5 Maintenance module.
+   * Transitions VACANT <-> UNDER_MAINTENANCE strictly inside the caller's transaction.
+   * Never alters an OCCUPIED unit.
+   */
+  async setMaintenanceStatus(
+    tx: Prisma.TransactionClient,
+    unitId: string,
+    underMaintenance: boolean,
+    actorUserId: string | null,
+    meta: RequestMeta = {},
+  ): Promise<boolean> {
+    const unit = await tx.unit.findFirst({
+      where: { id: unitId, deletedAt: null },
+      select: { id: true, status: true },
+    });
+
+    if (!unit) {
+      throw new NotFoundException('Unit not found.');
+    }
+
+    if (unit.status === UnitStatus.OCCUPIED) {
+      // Occupied units remain OCCUPIED even during maintenance.
+      return false;
+    }
+
+    const nextStatus = underMaintenance ? UnitStatus.UNDER_MAINTENANCE : UnitStatus.VACANT;
+    if (unit.status === nextStatus) {
+      return false;
+    }
+
+    await tx.unit.update({
+      where: { id: unit.id },
+      data: { status: nextStatus },
+    });
+
+    await this.auditService.log(
+      {
+        userId: actorUserId,
+        action: AuditAction.UNIT_STATUS_CHANGED,
+        entity: 'Unit',
+        entityId: unit.id,
+        before: { status: unit.status },
+        after: { status: nextStatus, source: 'maintenance_downtime' },
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+      },
+      tx,
+    );
+
+    return true;
+  }
+
   private async requireActiveProperty(propertyId: string) {
     const property = await this.prisma.property.findFirst({
       where: { id: propertyId, deletedAt: null },
