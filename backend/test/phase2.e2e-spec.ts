@@ -103,11 +103,16 @@ describe('Phase 2 Core Data (e2e)', () => {
     invitationsService = app.get(InvitationsService);
 
     await prisma.document.deleteMany();
+    await prisma.vendorRating.deleteMany();
+    await prisma.expense.deleteMany();
+    await prisma.vendorQuote.deleteMany();
+    await prisma.workOrderEvent.deleteMany();
     await prisma.tenantCreditApplication.deleteMany();
     await prisma.tenantCredit.deleteMany();
     await prisma.payment.deleteMany();
     await prisma.invoiceLine.deleteMany();
     await prisma.invoice.deleteMany();
+    await prisma.workOrder.deleteMany();
     await prisma.leaseReminder.deleteMany();
     await prisma.depositDeduction.deleteMany();
     await prisma.deposit.deleteMany();
