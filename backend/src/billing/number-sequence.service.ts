@@ -37,4 +37,28 @@ export class NumberSequenceService {
     const seq = rows[0]?.nextval ?? 1n;
     return `WO-${year}-${seq.toString().padStart(6, '0')}`;
   }
+
+  async nextJournalEntryNumber(tx: Prisma.TransactionClient, year: number): Promise<string> {
+    const rows = await tx.$queryRaw<Array<{ nextval: bigint }>>`
+      SELECT nextval('journal_entry_number_seq') AS nextval
+    `;
+    const seq = rows[0]?.nextval ?? 1n;
+    return `JE-${year}-${seq.toString().padStart(6, '0')}`;
+  }
+
+  async nextOwnerStatementNumber(tx: Prisma.TransactionClient, year: number): Promise<string> {
+    const rows = await tx.$queryRaw<Array<{ nextval: bigint }>>`
+      SELECT nextval('owner_statement_number_seq') AS nextval
+    `;
+    const seq = rows[0]?.nextval ?? 1n;
+    return `STMT-${year}-${seq.toString().padStart(6, '0')}`;
+  }
+
+  async nextPayoutNumber(tx: Prisma.TransactionClient, year: number): Promise<string> {
+    const rows = await tx.$queryRaw<Array<{ nextval: bigint }>>`
+      SELECT nextval('payout_number_seq') AS nextval
+    `;
+    const seq = rows[0]?.nextval ?? 1n;
+    return `PAY-${year}-${seq.toString().padStart(6, '0')}`;
+  }
 }
