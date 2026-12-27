@@ -1,12 +1,13 @@
-# Real Estate Management ERP — Backend (Phases 1–5)
+# Real Estate Management ERP — Backend (Phases 1–6)
 
 NestJS + TypeScript (strict mode) + PostgreSQL 16 + Prisma ORM REST API implementing:
 
-- **Phase 1 (Foundation):** invitation-based registration, JWT auth (15-min access token + rotating 7-day `httpOnly` refresh cookie with reuse detection), single-use password reset, global RBAC (`JwtAuthGuard`, `RolesGuard`), audit logging, Swagger at `/api/docs`, and health check at `/api/v1/health`.
-- **Phase 2 (Core Data):** Owners, Tenants, Properties, Units (with bulk creation and lease-reserved occupancy rules), and Documents (secure multipart uploads with magic-byte verification and a swappable `StorageService` interface).
-- **Phase 3 (Lease Management):** Lease CRUD & state machine, PostgreSQL `btree_gist` overlap exclusion constraint, atomic activation/renewal/termination, security deposit tracking & settlement, idempotent daily lifecycle cron job + renewal reminders, on-demand PDF lease agreements, and tenant/owner/unit integrations.
-- **Phase 4 (Rent & Billing):** Billing settings, PostgreSQL sequence-backed invoice/receipt numbering, idempotent daily invoice generation with proration & automatic tenant credit application, overdue & late-fee job with waiver workflow, row-locked payment recording behind `PAYMENT_RECORDER`, immutable reversals (with credit clawback) & invoice voids, deposit-invoice confirmation link, Invoice/Receipt/Statement PDFs, arrears & collection-rate reports, self-service tenant/owner endpoints, and post-commit domain events.
-- **Phase 5 (Maintenance & Vendors):** Vendors (optional portal login + phone-only profiles, ratings, performance metrics), work order intake & role-scoped projections, single transition map, assignment & quotes, owner approval threshold (with EMERGENCY bypass), unit-downtime coordination with Phase 3 leases, idempotent `Expense` posting & `TENANT`-borne charge-back via `InvoiceGenerationService`, immutable cost adjustments & expense reversals, `MaintenanceSettings` & SLA/quote-expiry monitor job, maintenance cost/summary reports, and Phase 6 domain events.
+- **Phase 1 (Foundation):** invitation-based registration, JWT auth (15-min access token + rotating 7-day `httpOnly` refresh cookie with reuse detection), single-use password reset, global RBAC, audit logging, Swagger at `/api/docs`, health check at `/api/v1/health`.
+- **Phase 2 (Core Data):** Owners, Tenants, Properties, Units (with bulk creation and lease-reserved occupancy rules), Documents (magic-byte verified uploads, swappable `StorageService`).
+- **Phase 3 (Lease Management):** Lease CRUD & state machine, PostgreSQL `btree_gist` overlap exclusion constraint, activation/renewal/termination, deposits, daily lifecycle job, lease PDFs.
+- **Phase 4 (Rent & Billing):** Billing settings, PostgreSQL sequences, idempotent invoice generation with proration & credits, overdue/late-fee job, row-locked payments (`PAYMENT_RECORDER`), reversals & voids, PDFs, arrears & collection-rate reports.
+- **Phase 5 (Maintenance & Vendors):** Vendors (portal + phone-only), work order intake & role projections, quotes, owner approval threshold (`EMERGENCY` bypass), unit-downtime coordination, immutable `Expense` ledger & tenant charge-backs, SLA monitor job, cost/summary reports.
+- **Phase 6 (Accounting & Owner Payouts):** Double-entry chart of accounts, append-only PostgreSQL-guarded ledger (`LedgerService`), idempotent event subscribers, reconciliation job (`check` / `fix`), fiscal period close/reopen, cash-basis owner statements with zero-drift line sums & partial-unique source links, row-locked payouts & reversals, statement PDFs, owner portal views, and 7 financial reports with `?format=csv`.
 
 ## Quick Start
 
@@ -19,106 +20,108 @@ npx prisma db seed
 npm run start:dev
 ```
 
-- API base URL: http://localhost:3000/api/v1
-- Health check: http://localhost:3000/api/v1/health
-- Swagger docs: http://localhost:3000/api/docs
-- MailHog Web UI: http://localhost:8025
+- API base URL: `http://localhost:3000/api/v1`
+- Health check: `http://localhost:3000/api/v1/health`
+- Swagger docs: `http://localhost:3000/api/docs`
+- MailHog Web UI: `http://localhost:8025`
 
 ## Seeded Demo Accounts (Non-Production Only)
 
 | Role | Email | Password |
 |---|---|---|
-| `ADMIN` | `admin@realestate-erp.local` (`SEED_ADMIN_EMAIL`) | `ChangeMe123!Admin` (`SEED_ADMIN_PASSWORD`) |
-| `PROPERTY_MANAGER` | `manager@realestate-erp.local` | `DemoPass123!Erp` (`SEED_DEMO_PASSWORD`) |
-| `ACCOUNTANT` | `accountant@realestate-erp.local` | `DemoPass123!Erp` (`SEED_DEMO_PASSWORD`) |
-| `OWNER` (x2) | `owner1@realestate-erp.local`, `owner2@realestate-erp.local` | `DemoPass123!Erp` (`SEED_DEMO_PASSWORD`) |
-| `TENANT` (x5) | `tenant1@realestate-erp.local` … `tenant5@realestate-erp.local` | `DemoPass123!Erp` (`SEED_DEMO_PASSWORD`) |
-| `VENDOR` (portal x2 + offline x4) | `vendor1@realestate-erp.local`, `vendor2@realestate-erp.local` | `DemoPass123!Erp` (`SEED_DEMO_PASSWORD`) |
+| `ADMIN` | `admin@realestate-erp.local` | `ChangeMe123!Admin` |
+| `PROPERTY_MANAGER` | `manager@realestate-erp.local` | `DemoPass123!Erp` |
+| `ACCOUNTANT` | `accountant@realestate-erp.local` | `DemoPass123!Erp` |
+| `OWNER` (x2) | `owner1@realestate-erp.local`, `owner2@realestate-erp.local` | `DemoPass123!Erp` |
+| `TENANT` (x5) | `tenant1@realestate-erp.local` … `tenant5@realestate-erp.local` | `DemoPass123!Erp` |
+| `VENDOR` (portal x2 + offline x4) | `vendor1@realestate-erp.local`, `vendor2@realestate-erp.local` | `DemoPass123!Erp` |
 
-Seeded demo data includes: 2 owners, 4 properties, 20 units, 5 tenants, 8 leases, default `BillingSettings` + multi-status invoices/payments/credit, default `MaintenanceSettings`, 6 vendors, 15 work orders across all statuses and priorities (including `OWNER`, `TENANT`, and `COMPANY` cost bearers and a recurring-issue unit), quotes, ratings, and matching expenses.
+## Accounting Model & Posting Table
 
-## Maintenance Flow & Status Matrix
+This company manages properties **on behalf of owners**. Rent collected is **not** company revenue — it is a liability (`2000 Owner Funds Payable`). Only management fees (and late fees when `lateFeeOwnership = COMPANY`) are company income.
+
+| Event / Source | Debit | Credit |
+|---|---|---|
+| Rent invoice issued | `1100` Accounts Receivable | `2000` Owner Funds Payable |
+| Deposit invoice issued | `1100` Accounts Receivable | `2100` Security Deposits Held |
+| Tenant maintenance invoice (`OTHER`) | `1100` Accounts Receivable | `4200` Maintenance Recovery |
+| Invoice voided | Equal & opposite reversal of invoice entry | — |
+| Payment recorded (+ optional overpayment) | `1000` Cash / Bank | `1100` AR (applied), `2200` Tenant Credits (excess) |
+| Tenant credit applied | `2200` Tenant Credits | `1100` Accounts Receivable |
+| Payment reversed | Equal & opposite reversal of payment entry | — |
+| Late fee applied | `1100` AR | `4100` Late Fee Income (`COMPANY`) or `2000` Owner Funds Payable (`OWNER`) |
+| Late fee waived | Equal & opposite reversal of late fee entry | — |
+| Expense (`OWNER`-borne) | `2000` Owner Funds Payable | `1000` Cash / Bank |
+| Expense (`COMPANY` / `TENANT`-borne) | `5000` Maintenance Expense | `1000` Cash / Bank |
+| Expense reversed | Equal & opposite reversal of expense entry | — |
+| Deposit settlement | `2100` Security Deposits Held | `1000` Cash / Bank (refund), `2000` Owner Funds Payable (deductions) |
+| Statement finalized (management fee) | `2000` Owner Funds Payable | `4000` Management Fee Income |
+| Owner payout recorded | `2000` Owner Funds Payable | `1000` Cash / Bank |
+| Manual / reversal entries | User-defined / equal & opposite | — |
+
+### Append-Only & Balance Guarantees
+
+- `journal_lines`: PostgreSQL trigger blocks **all** `UPDATE` and `DELETE`; `CHECK` enforces strictly one non-zero side per line; deferred constraint trigger (`DEFERRABLE INITIALLY DEFERRED`) enforces `COUNT(*) >= 2` and `SUM(debit) = SUM(credit)` at commit time.
+- `journal_entries`: PostgreSQL trigger blocks `DELETE` and permits `UPDATE` **only** to transition `POSTED -> REVERSED` and set `reversed_by_entry_id`.
+- `UNIQUE (source_type, source_id)` makes every event subscriber and reconciliation run strictly idempotent.
+
+### Owner Statement Formula & Lifecycle
 
 ```mermaid
 stateDiagram-v2
-    [*] --> OPEN: POST /work-orders
-    OPEN --> ASSIGNED: PATCH /work-orders/:id/assign
-    ASSIGNED --> OPEN: unassign / vendor declines
-    ASSIGNED --> IN_PROGRESS: start (checks owner approval threshold)
-    IN_PROGRESS --> COMPLETED: POST /work-orders/:id/complete
-    COMPLETED --> CLOSED: manager closes (posts vendor-submitted cost)
-    COMPLETED --> IN_PROGRESS: reopen (reverses expense & unpaid charge)
-    OPEN --> CANCELLED: cancel (reason required)
-    ASSIGNED --> CANCELLED: cancel (reason required)
-    IN_PROGRESS --> CANCELLED: cancel (restores unit downtime)
-    CLOSED --> [*]
-    CANCELLED --> [*]
+    [*] --> DRAFT: POST /owner-statements/generate
+    DRAFT --> FINALIZED: POST /owner-statements/:id/finalize
+    DRAFT --> VOID: void / regenerate
+    FINALIZED --> PAID: payouts sum to netPayout
+    FINALIZED --> VOID: void (no completed payouts)
+    PAID --> FINALIZED: POST /payouts/:id/reverse
+    VOID --> [*]
 ```
 
-| From | To | Trigger |
-|---|---|---|
-| `OPEN` | `ASSIGNED` | Assign active vendor |
-| `ASSIGNED` | `OPEN` | Unassign / vendor declines |
-| `ASSIGNED` | `IN_PROGRESS` | Vendor or manager starts (owner approval required if `estimatedCost > ownerApprovalThreshold`, unless `EMERGENCY`) |
-| `IN_PROGRESS` | `COMPLETED` | Complete (staff posts `Expense` immediately; vendor submits `actualCost` for manager confirmation on `CLOSED`) |
-| `COMPLETED` | `CLOSED` | Manager closes (posts `Expense` + optional tenant `OTHER` invoice if vendor completed earlier) |
-| `COMPLETED` | `IN_PROGRESS` | Manager reopens (reason required; reverses `RECORDED` expense & voids unpaid tenant charge) |
-| `OPEN` / `ASSIGNED` / `IN_PROGRESS` | `CANCELLED` | Cancel (reason required; restores unit downtime if applicable) |
-| `CLOSED`, `CANCELLED` | none | Final states |
+- **Cash basis:** rent lines come from `COMPLETED` `RENT` payments with `paidAt` in `[periodStart, periodEnd]`; prior-statement reversals in the period appear as negative lines.
+- **Management fee:** `PERCENTAGE` = `round_half_up(propertyGrossRent * feeBps / 10000)` once per property; `FIXED` = `feeValue * occupiedUnitCount` (units with an `ACTIVE`/`EXPIRING` lease overlapping the period).
+- **Worked example:** Gross rent `$2,000.00` (`200000`), `10.00%` fee (`1000` bps → `20000`), owner-borne repair `$300.00` (`30000`), carry-forward `$0` → `rawNet = 200000 - 20000 - 30000 = 150000` (`$1,500.00`). If expenses were `$2,100.00`, `rawNet = -30000`, so `netPayout = 0` and `carriedForwardOut = -30000` (deducted automatically next period).
+- Every total is computed strictly by summing its `OwnerStatementLine` rows. `statement_source_links` uses a partial unique index (`WHERE is_active = true`) so no payment or expense is ever included in two active statements.
 
-### Unit-Downtime Policy
+### Fiscal Periods & Scheduled Jobs (`APP_TIMEZONE`, default `UTC`)
 
-- Handled via `UnitsService.setMaintenanceStatus(tx, unitId, underMaintenance, ...)` — never fights Phase 2's manual `OCCUPIED` lock.
-- If `requiresUnitDowntime = true` and the unit is `VACANT`: moves to `UNDER_MAINTENANCE` on `IN_PROGRESS` (blocking Phase 3 lease creation/activation until resolved), and returns to `VACANT` on `COMPLETED`/`CANCELLED` **only when no other downtime work order on that unit is still `IN_PROGRESS`**.
-- `OCCUPIED` units never change status during maintenance.
-- Starting downtime on a `VACANT` unit with an `ACTIVE` lease starting within 30 days returns a warning.
+- Posting into a `CLOSED` fiscal period is rejected everywhere (`409`). Closing is blocked if any `DRAFT` owner statement or unposted source event exists for that month. Reopening requires `ADMIN` + mandatory reason (audited).
 
-### Immutable Expenses & Charge-Backs
-
-- PostgreSQL partial unique index `expenses_work_order_id_recorded_idx` guarantees at most **one active `RECORDED` expense per work order** while preserving full `REVERSED` history on cost adjustments (`POST /work-orders/:id/adjust-cost`) and reopens.
-- `costBorneBy = TENANT` calls `InvoiceGenerationService.createOtherChargeInvoiceInTx(...)` (`type: OTHER`, line type `MAINTENANCE_CHARGE`). `costBorneBy = OWNER` feeds Phase 6 owner statements; `COMPANY` is excluded from owner deductions.
-- Phase 6 domain events emitted post-commit: `work_order.completed`, `expense.recorded`, `expense.reversed` (plus billing events `invoice.issued`, `invoice.voided`, `late_fee.applied`, `payment.recorded`, `payment.reversed`).
-
-## Scheduled Jobs (`APP_TIMEZONE`, default `UTC`)
-
-| Schedule | Service Method | Purpose | Manual Trigger (`ENABLE_MANUAL_JOBS=true`) |
+| Schedule | Service Method | Purpose | Manual Trigger |
 |---|---|---|---|
-| `01:00` daily | `LeaseLifecycleService.runDaily(date?)` | Expire/flag leases & send 60d/30d reminders | `POST /api/v1/leases/jobs/run` (`ADMIN`) |
-| `02:00` daily | `InvoiceGenerationService.runDaily(date?)` | Generate due rent invoices (proration + credits) | `POST /api/v1/invoices/generate` (`ADMIN`, `ACCOUNTANT`) |
-| `03:00` daily | `LateFeeService.runDaily(date?)` | Mark overdue, apply late fee once, notify | `POST /api/v1/invoices/late-fees/run` (`ADMIN`, `ACCOUNTANT`) |
-| `04:00` daily | `MaintenanceMonitorService.runDaily(now?)` | SLA escalations, expire quotes, unreviewed reminders | `POST /api/v1/maintenance/jobs/run` (`ADMIN`) |
+| `01:00` daily | `LeaseLifecycleService.runDaily` | Lease expiry & reminders | `POST /api/v1/leases/jobs/run` (`ADMIN`) |
+| `02:00` daily | `InvoiceGenerationService.runDaily` | Due rent invoices & credits | `POST /api/v1/invoices/generate` (`ADMIN`, `ACCOUNTANT`) |
+| `03:00` daily | `LateFeeService.runDaily` | Overdue & late fees | `POST /api/v1/invoices/late-fees/run` (`ADMIN`, `ACCOUNTANT`) |
+| `04:00` daily | `MaintenanceMonitorService.runDaily` | SLA escalations & quote expiry | `POST /api/v1/maintenance/jobs/run` (`ADMIN`) |
+| `04:30` daily | `LedgerReconciliationService.run` | Verify & backfill missed postings | `POST /api/v1/ledger/reconcile` (`ADMIN`, `ACCOUNTANT`; `fix` disabled in prod) |
+| `05:00` daily | `OwnerStatementsService.handleAutoGenerateCron` | Auto-generate prior month `DRAFT` statements (when enabled) | `POST /api/v1/owner-statements/generate` |
 
-Default `MaintenanceSettings` (managed via `GET/PATCH /api/v1/maintenance/settings`, `ADMIN` only):
-- `ownerApprovalThreshold`: `50000` (`$500.00`)
-- `slaEmergencyHours`: `4`, `slaHighHours`: `24`, `slaMediumHours`: `72`, `slaLowHours`: `168`
-- `unreviewedCompletionDays`: `7`, `tenantChargeDueDays`: `14`
-
-## Phase 5 Endpoints & Role Matrix (prefix `/api/v1`)
+## Phase 6 Endpoints & Role Matrix (prefix `/api/v1`)
 
 | Method | Path | Roles | Description |
 |---|---|---|---|
-| `POST` / `POST :id/invite` / `DELETE :id` | `/vendors` | `ADMIN`, `PROPERTY_MANAGER` | Create (portal or phone-only), invite later, soft-delete (409 if open jobs) |
-| `GET` / `GET :id/performance` | `/vendors` | `ADMIN`, `PROPERTY_MANAGER`, `ACCOUNTANT` | Search/filter/paginate vendors & performance metrics |
-| `GET` / `PATCH` | `/vendors/:id` | Staff; `VENDOR` (own contact fields only) | Read/update vendor profile |
-| `GET` | `/vendors/me/work-orders` | `VENDOR` | Assigned work orders (no owner/cost-bearer fields) |
-| `POST` | `/work-orders` | `ADMIN`, `PROPERTY_MANAGER`, `TENANT` (active lease) | Create work order (`emergencyConfirmed` required for tenant emergencies) |
-| `GET` / `GET :id` | `/work-orders` | All except `APPLICANT` (role-scoped) | Filtered list & detail (internal notes stripped for non-staff) |
-| `PATCH` | `/work-orders/:id/assign` | `ADMIN`, `PROPERTY_MANAGER` | Assign active vendor (mismatch warns) or `null` to unassign |
-| `POST` | `/work-orders/:id/quotes` | `ADMIN`, `PROPERTY_MANAGER`, `VENDOR` (assigned) | Submit vendor quote |
-| `POST` | `/work-orders/:id/quotes/:quoteId/accept` | `ADMIN`, `PROPERTY_MANAGER` | Accept quote, reject competing PENDING quotes, set `estimatedCost` |
-| `POST` | `/work-orders/:id/approve` | `OWNER` (own property), `ADMIN` | Approve over-threshold work order |
-| `PATCH` | `/work-orders/:id/status` | `ADMIN`, `PROPERTY_MANAGER`, `VENDOR` (start/decline) | Transition status with approval & downtime rules |
-| `POST` | `/work-orders/:id/comments` | Staff (internal/public), `TENANT`, `VENDOR` (public) | Add timeline comment |
-| `POST` | `/work-orders/:id/complete` | `ADMIN`, `PROPERTY_MANAGER`, `VENDOR` (assigned) | Complete job (staff posts `Expense`; vendor submits cost for review) |
-| `POST` | `/work-orders/:id/adjust-cost` | `ADMIN`, `ACCOUNTANT` | Reverse old `Expense`, create replacement, update unpaid tenant charge |
-| `POST` | `/work-orders/:id/rate` | `TENANT` (reporter), `ADMIN`, `PROPERTY_MANAGER` | Rate vendor once after `COMPLETED`/`CLOSED` |
-| `GET` | `/expenses` | `ADMIN`, `ACCOUNTANT`, `PROPERTY_MANAGER`, `OWNER` (own) | Paginated expense ledger |
-| `GET` | `/reports/maintenance-cost` | `ADMIN`, `ACCOUNTANT`, `PROPERTY_MANAGER` | Cost grouped by `property`/`unit`/`category`/`vendor` |
-| `GET` | `/reports/maintenance-summary` | `ADMIN`, `ACCOUNTANT`, `PROPERTY_MANAGER` | Open counts, avg assign/complete times, recurring-issue units (3+ in 90d) |
-| `GET` / `PATCH` | `/maintenance/settings` | `ADMIN` | Read/update SLA & approval threshold settings |
-| `POST` | `/maintenance/jobs/run` | `ADMIN` (disabled in prod) | Manually trigger SLA/quote monitor job |
-| `GET` | `/tenants/me/work-orders` / `/owners/me/work-orders` | `TENANT` / `OWNER` | Scoped self-service work orders |
-| `POST` / `GET` / `GET :id/download` | `/documents` (with `entityType=WORK_ORDER`) | Staff; `TENANT` (own), `VENDOR` (assigned), `OWNER` (read-only) | Work order photos & receipts |
+| `GET` / `PATCH` | `/accounting/settings` | `ADMIN` | Late-fee ownership (`COMPANY`/`OWNER`), auto-draft day |
+| `GET` | `/accounts` | `ADMIN`, `ACCOUNTANT`, `PROPERTY_MANAGER` | Chart of accounts |
+| `POST` / `PATCH :id` | `/accounts` | `ADMIN`, `ACCOUNTANT` | Create/update accounts (system accounts protected) |
+| `POST` / `POST :id/reverse` | `/journal-entries` | `ADMIN`, `ACCOUNTANT` | Post balanced `MANUAL` entry or reverse once |
+| `GET` / `GET :id` | `/journal-entries` | `ADMIN`, `ACCOUNTANT`, `PROPERTY_MANAGER` | List/inspect journal entries & lines |
+| `GET` | `/ledger/accounts/:id` | `ADMIN`, `ACCOUNTANT`, `PROPERTY_MANAGER` | Running-balance account ledger |
+| `POST` | `/ledger/reconcile` | `ADMIN`, `ACCOUNTANT` | Run `check` (always) or `fix` (env-gated) |
+| `GET` | `/fiscal-periods` | `ADMIN`, `ACCOUNTANT`, `PROPERTY_MANAGER` | List fiscal periods |
+| `POST` | `/fiscal-periods/:id/close` / `reopen` | `ADMIN` | Close (clean checks) or reopen (reason required) |
+| `POST` | `/owner-statements/generate` | `ADMIN`, `ACCOUNTANT` | Generate/regenerate `DRAFT` statements |
+| `GET` / `GET :id` / `GET :id/pdf` | `/owner-statements` | Staff; `OWNER` (`FINALIZED`/`PAID` own only) | List, detail with reconciliation block, PDF |
+| `POST` | `/owner-statements/:id/adjustments` | `ADMIN`, `ACCOUNTANT` | Add `ADJUSTMENT` line (`DRAFT` only) |
+| `POST` | `/owner-statements/:id/finalize` / `void` | `ADMIN`, `ACCOUNTANT` | Finalize & post fee, or void & release sources |
+| `POST` | `/owner-statements/:id/payouts` | `ADMIN`, `ACCOUNTANT` | Record payout (row-locked, partial/full) |
+| `POST` | `/payouts/:id/reverse` | `ADMIN`, `ACCOUNTANT` | Reverse payout & revert `PAID -> FINALIZED` |
+| `GET` | `/owners/me/statements` / `:id` / `:id/pdf` / `payouts` | `OWNER` | Owner portal read-only statements & payouts |
+| `GET` | `/reports/trial-balance`, `income-statement`, `balance-sheet`, `receivables`, `owner-funds`, `cash-flow` | `ADMIN`, `ACCOUNTANT`, `PROPERTY_MANAGER` | Financial reports (`?format=csv` supported) |
+| `GET` | `/reports/property-profitability` | Staff; `OWNER` (own properties) | Per-property profitability (`?format=csv` supported) |
+
+## Environment Variables
+
+Same as Phases 1–5 (`DATABASE_URL`, `TEST_DATABASE_URL`, `JWT_SECRET`, `APP_TIMEZONE`, `APP_LOCALE`, `COMPANY_NAME`, `ENABLE_MANUAL_JOBS`, SMTP, storage). Accounting policy (`lateFeeOwnership`, `autoGenerateDay`, `autoGenerateEnabled`) lives in `accounting_settings`.
 
 ## Testing & Verification
 
@@ -132,3 +135,8 @@ npm test
 DATABASE_URL="$TEST_DATABASE_URL" npx prisma migrate deploy
 npm run test:e2e
 ```
+
+## Known Limitations
+
+- Simplified cash-basis owner accounting (paid-on-completion expenses; no Accounts Payable subledger, bank feeds, tax filing, or multi-currency conversion).
+- Domain events are dispatched post-commit via `EventEmitter2` with idempotent subscribers + daily reconciliation safety net.

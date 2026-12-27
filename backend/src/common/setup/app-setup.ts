@@ -41,9 +41,9 @@ export function configureApp(app: INestApplication, options?: { enableSwagger?: 
     const swaggerConfig = new DocumentBuilder()
       .setTitle('Real Estate Management ERP API')
       .setDescription(
-        'Phase 1 (Foundation) + Phase 2 (Core Data) + Phase 3 (Lease Management) + Phase 4 (Rent & Billing) + Phase 5 (Maintenance, Vendors, Quotes, Expenses, SLA Monitoring)',
+        'Phase 1 (Foundation) + Phase 2 (Core Data) + Phase 3 (Leases) + Phase 4 (Billing) + Phase 5 (Maintenance & Vendors) + Phase 6 (Accounting, Double-Entry Ledger, Fiscal Periods, Owner Statements & Payouts)',
       )
-      .setVersion('5.0.0')
+      .setVersion('6.0.0')
       .addBearerAuth()
       .build();
 

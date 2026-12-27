@@ -201,6 +201,13 @@ describe('Phase 4 Rent and Billing (e2e)', () => {
     eventEmitter = app.get(EventEmitter2);
 
     await prisma.document.deleteMany();
+    await prisma.payout.deleteMany();
+    await prisma.statementSourceLink.deleteMany();
+    await prisma.ownerStatementLine.deleteMany();
+    await prisma.ownerStatement.deleteMany();
+    await prisma.journalLine.deleteMany();
+    await prisma.journalEntry.deleteMany();
+    await prisma.fiscalPeriod.deleteMany();
     await prisma.vendorRating.deleteMany();
     await prisma.expense.deleteMany();
     await prisma.vendorQuote.deleteMany();

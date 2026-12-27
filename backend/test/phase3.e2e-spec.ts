@@ -156,6 +156,13 @@ describe('Phase 3 Lease Management (e2e)', () => {
     lifecycleService = app.get(LeaseLifecycleService);
 
     await prisma.document.deleteMany();
+    await prisma.payout.deleteMany();
+    await prisma.statementSourceLink.deleteMany();
+    await prisma.ownerStatementLine.deleteMany();
+    await prisma.ownerStatement.deleteMany();
+    await prisma.journalLine.deleteMany();
+    await prisma.journalEntry.deleteMany();
+    await prisma.fiscalPeriod.deleteMany();
     await prisma.vendorRating.deleteMany();
     await prisma.expense.deleteMany();
     await prisma.vendorQuote.deleteMany();
