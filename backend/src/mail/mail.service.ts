@@ -371,6 +371,32 @@ export class MailService {
     });
   }
 
+  async sendOwnerStatementFinalizedEmail(params: {
+    to: string;
+    ownerName: string;
+    statementNumber: string;
+    periodStart: string;
+    periodEnd: string;
+    netPayoutFormatted: string;
+  }): Promise<boolean> {
+    const subject = `Owner Statement ${params.statementNumber} Finalized (${params.periodStart} to ${params.periodEnd})`;
+    const text = [
+      `Hello ${params.ownerName},`,
+      '',
+      `Your owner statement ${params.statementNumber} for ${params.periodStart} to ${params.periodEnd} has been finalized.`,
+      `Net Payout: ${params.netPayoutFormatted}`,
+      '',
+      'You can view and download the statement PDF from your owner portal.',
+    ].join('\n');
+
+    return this.sendMail({
+      to: params.to,
+      subject,
+      text,
+      contextLabel: 'owner-statement-finalized',
+    });
+  }
+
   private async sendMail(params: {
     to: string;
     subject: string;

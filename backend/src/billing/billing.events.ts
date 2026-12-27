@@ -8,9 +8,27 @@ export const BillingEvent = {
   INVOICE_ISSUED: 'invoice.issued',
   INVOICE_VOIDED: 'invoice.voided',
   LATE_FEE_APPLIED: 'late_fee.applied',
+  LATE_FEE_WAIVED: 'late_fee.waived',
   PAYMENT_RECORDED: 'payment.recorded',
   PAYMENT_REVERSED: 'payment.reversed',
+  CREDIT_APPLIED: 'credit.applied',
 } as const;
+
+export interface LateFeeWaivedEvent {
+  invoiceId: string;
+  invoiceNumber: string;
+  leaseId: string;
+  waivedAmount: number;
+  reason: string;
+}
+
+export interface CreditAppliedEvent {
+  creditApplicationId: string;
+  creditId: string;
+  invoiceId: string;
+  tenantId: string;
+  amount: number;
+}
 
 export interface InvoiceIssuedEvent {
   invoiceId: string;

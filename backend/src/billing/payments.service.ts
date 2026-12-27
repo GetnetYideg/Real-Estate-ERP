@@ -534,7 +534,7 @@ export class PaymentsService implements PaymentRecorder {
   ): Promise<{ invoice: InvoiceView; creditCreated: number }> {
     const today = getTodayCalendarDate(this.timezone, referenceNow);
 
-    return this.prisma.$transaction(async (tx) => {
+    const outcome = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "invoices" WHERE id = ${invoiceId} FOR UPDATE`;
 
       const invoice = await tx.invoice.findUnique({
@@ -624,8 +624,25 @@ export class PaymentsService implements PaymentRecorder {
         tx,
       );
 
-      return { invoice: updated, creditCreated };
+      return {
+        invoice: updated,
+        creditCreated,
+        waivedAmount,
+      };
     });
+
+    this.eventEmitter.emit(BillingEvent.LATE_FEE_WAIVED, {
+      invoiceId: outcome.invoice.id,
+      invoiceNumber: outcome.invoice.invoiceNumber,
+      leaseId: outcome.invoice.leaseId,
+      waivedAmount: outcome.waivedAmount,
+      reason,
+    });
+
+    return {
+      invoice: outcome.invoice,
+      creditCreated: outcome.creditCreated,
+    };
   }
 
   private async recomputeInvoiceBalancesInTx(

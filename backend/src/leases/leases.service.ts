@@ -728,6 +728,12 @@ export class LeasesService {
     const totalDeductions = deductions.reduce((sum, item) => sum + item.amount, 0);
 
     let depositRefundAmount = 0;
+    let settledEvent: {
+      depositId: string;
+      leaseId: string;
+      deductedAmount: number;
+      refundedAmount: number;
+    } | null = null;
 
     const terminated = await this.prisma.$transaction(async (tx) => {
       await this.lockUnitForUpdate(tx, preview.unitId);
@@ -796,6 +802,13 @@ export class LeasesService {
               })),
             });
           }
+
+          settledEvent = {
+            depositId: lease.deposit.id,
+            leaseId: lease.id,
+            deductedAmount: totalDeductions,
+            refundedAmount,
+          };
 
           // Record-only settlement; accounting/payout entries belong to Phase 6.
           await this.auditService.log(
@@ -896,6 +909,10 @@ export class LeasesService {
 
       return updated;
     });
+
+    if (settledEvent) {
+      this.eventEmitter.emit('lease.deposit_settled', settledEvent);
+    }
 
     await this.mailService.sendLeaseTerminatedEmail({
       to: terminated.tenant.user.email,
