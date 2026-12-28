@@ -108,6 +108,10 @@ export const AuditAction = {
   PAYOUT_REVERSED: 'PAYOUT_REVERSED',
   LEDGER_RECONCILED: 'LEDGER_RECONCILED',
   LEDGER_MISMATCH_DETECTED: 'LEDGER_MISMATCH_DETECTED',
+
+  // Phase 7: Dashboard & Reports
+  DASHBOARD_SETTINGS_UPDATED: 'DASHBOARD_SETTINGS_UPDATED',
+  REPORT_EXPORTED: 'REPORT_EXPORTED',
 } as const;
 
 export type AuditActionType = (typeof AuditAction)[keyof typeof AuditAction];

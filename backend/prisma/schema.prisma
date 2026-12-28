@@ -516,6 +516,7 @@ model Lease {
   @@index([tenantId])
   @@index([status])
   @@index([endDate])
+  @@index([status, endDate, startDate])
   @@index([renewedFromLeaseId])
   @@map("leases")
 }
@@ -629,6 +630,8 @@ model Invoice {
   @@index([status])
   @@index([dueDate])
   @@index([type])
+  @@index([status, dueDate, type])
+  @@index([issueDate, type, status])
   @@map("invoices")
 }
 
@@ -673,6 +676,7 @@ model Payment {
   @@index([paidAt])
   @@index([tenantId])
   @@index([status])
+  @@index([status, paidAt])
   @@map("payments")
 }
 
@@ -838,6 +842,8 @@ model WorkOrder {
   @@index([priority])
   @@index([category])
   @@index([createdAt])
+  @@index([propertyId, status, priority, createdAt])
+  @@index([unitId, category, createdAt])
   @@map("work_orders")
 }
 
@@ -919,6 +925,7 @@ model Expense {
   @@index([costBorneBy])
   @@index([expenseDate])
   @@index([status])
+  @@index([status, costBorneBy, expenseDate])
   @@map("expenses")
 }
 
@@ -970,6 +977,7 @@ model AuditLog {
   @@index([userId])
   @@index([entity, entityId])
   @@index([action])
+  @@index([createdAt, action])
   @@map("audit_logs")
 }
 
@@ -1196,4 +1204,16 @@ model Payout {
   @@index([paidAt])
   @@index([status])
   @@map("payouts")
+}
+
+model DashboardSettings {
+  id                   String   @id @default("default")
+  overdueDaysThreshold Int      @default(7) @map("overdue_days_threshold")
+  vacancyDaysThreshold Int      @default(30) @map("vacancy_days_threshold")
+  defaultTrendMonths   Int      @default(12) @map("default_trend_months")
+  exportRowCap         Int      @default(10000) @map("export_row_cap")
+  createdAt            DateTime @default(now()) @map("created_at")
+  updatedAt            DateTime @updatedAt @map("updated_at")
+
+  @@map("dashboard_settings")
 }
