@@ -22,6 +22,7 @@ import { BillingModule } from './billing/billing.module';
 import { VendorsModule } from './vendors/vendors.module';
 import { MaintenanceModule } from './maintenance/maintenance.module';
 import { AccountingModule } from './accounting/accounting.module';
+import { ReportsModule } from './reports/reports.module';
 import { JwtAuthGuard, RolesGuard } from './common';
 import { HealthController } from './health.controller';
 
@@ -58,6 +59,7 @@ import { HealthController } from './health.controller';
     VendorsModule,
     MaintenanceModule,
     AccountingModule,
+    ReportsModule,
   ],
   controllers: [HealthController],
   providers: [
