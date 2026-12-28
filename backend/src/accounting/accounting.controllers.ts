@@ -446,7 +446,7 @@ export class AccountingReportsController {
   }
 
   @Get('trial-balance')
-  @Roles(Role.ADMIN, Role.ACCOUNTANT, Role.PROPERTY_MANAGER)
+  @Roles(Role.ADMIN, Role.ACCOUNTANT)
   @ApiOperation({ summary: 'Trial balance (supports ?format=csv)' })
   async trialBalance(@Query() query: DateRangeReportQueryDto, @Res() res: Response) {
     const data = await this.reportsService.getTrialBalance(query.asOf);
@@ -461,7 +461,7 @@ export class AccountingReportsController {
   }
 
   @Get('income-statement')
-  @Roles(Role.ADMIN, Role.ACCOUNTANT, Role.PROPERTY_MANAGER)
+  @Roles(Role.ADMIN, Role.ACCOUNTANT)
   @ApiOperation({ summary: 'Company income statement (supports ?format=csv)' })
   async incomeStatement(@Query() query: DateRangeReportQueryDto, @Res() res: Response) {
     const data = await this.reportsService.getIncomeStatement(query);
@@ -476,7 +476,7 @@ export class AccountingReportsController {
   }
 
   @Get('balance-sheet')
-  @Roles(Role.ADMIN, Role.ACCOUNTANT, Role.PROPERTY_MANAGER)
+  @Roles(Role.ADMIN, Role.ACCOUNTANT)
   @ApiOperation({ summary: 'Balance sheet (supports ?format=csv)' })
   async balanceSheet(@Query() query: DateRangeReportQueryDto, @Res() res: Response) {
     const data = await this.reportsService.getBalanceSheet(query.asOf);
@@ -496,7 +496,7 @@ export class AccountingReportsController {
   }
 
   @Get('receivables')
-  @Roles(Role.ADMIN, Role.ACCOUNTANT, Role.PROPERTY_MANAGER)
+  @Roles(Role.ADMIN, Role.ACCOUNTANT)
   @ApiOperation({
     summary: 'AR ledger vs Phase 4 invoice balances reconciliation (supports ?format=csv)',
   })
@@ -521,7 +521,7 @@ export class AccountingReportsController {
   }
 
   @Get('owner-funds')
-  @Roles(Role.ADMIN, Role.ACCOUNTANT, Role.PROPERTY_MANAGER)
+  @Roles(Role.ADMIN, Role.ACCOUNTANT)
   @ApiOperation({ summary: 'Owner Funds Payable per owner (supports ?format=csv)' })
   async ownerFunds(@Query() query: DateRangeReportQueryDto, @Res() res: Response) {
     const data = await this.reportsService.getOwnerFundsReport(query.asOf);
