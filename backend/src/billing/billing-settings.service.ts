@@ -54,6 +54,8 @@ export class BillingSettingsService {
       updateData.exemptDepositFromLateFee = dto.exemptDepositFromLateFee;
     if (dto.overpaymentAsCredit !== undefined)
       updateData.overpaymentAsCredit = dto.overpaymentAsCredit;
+    if (dto.paymentInstructions !== undefined)
+      updateData.paymentInstructions = dto.paymentInstructions;
 
     return this.prisma.$transaction(async (tx) => {
       const updated = await tx.billingSettings.update({

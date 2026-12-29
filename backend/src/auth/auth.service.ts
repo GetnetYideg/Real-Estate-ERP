@@ -13,6 +13,7 @@ import { generateSecureToken, hashToken } from '../common/utils/crypto.util';
 import { validatePasswordStrength } from '../common/utils/password.util';
 import { JwtPayload, RequestMeta } from '../common/types/auth.types';
 import { ActivateAccountDto } from './dto/activate-account.dto';
+import { ChangePasswordDto } from './dto/change-password.dto';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { LoginDto } from './dto/login.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
@@ -453,6 +454,58 @@ export class AuthService {
     }
 
     return user;
+  }
+
+  async changePassword(
+    userId: string,
+    dto: ChangePasswordDto,
+    currentRefreshToken: string | undefined,
+    meta: RequestMeta = {},
+  ): Promise<{ message: string }> {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user || !user.passwordHash) {
+      throw new UnauthorizedException('Account not eligible for password change.');
+    }
+
+    const valid = await argon2.verify(user.passwordHash, dto.currentPassword);
+    if (!valid) {
+      throw new BadRequestException('Current password is incorrect.');
+    }
+
+    validatePasswordStrength(dto.newPassword, user.email);
+    const newHash = await argon2.hash(dto.newPassword, { type: argon2.argon2id });
+    const keepTokenHash = currentRefreshToken ? hashToken(currentRefreshToken) : null;
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: user.id },
+        data: { passwordHash: newHash },
+      });
+
+      await tx.refreshToken.updateMany({
+        where: {
+          userId: user.id,
+          revokedAt: null,
+          ...(keepTokenHash ? { tokenHash: { not: keepTokenHash } } : {}),
+        },
+        data: { revokedAt: new Date() },
+      });
+
+      await this.auditService.log(
+        {
+          userId: user.id,
+          action: AuditAction.PASSWORD_CHANGED,
+          entity: 'User',
+          entityId: user.id,
+          after: { otherSessionsRevoked: true },
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+        },
+        tx,
+      );
+    });
+
+    return { message: 'Password updated successfully.' };
   }
 
   private async signAccessToken(payload: JwtPayload): Promise<string> {

@@ -9,6 +9,7 @@ import { AuthenticatedUser } from '../common/types/auth.types';
 import { extractRequestMeta } from '../common/utils/request.util';
 import { AuthService } from './auth.service';
 import { ActivateAccountDto } from './dto/activate-account.dto';
+import { ChangePasswordDto } from './dto/change-password.dto';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { LoginDto } from './dto/login.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
@@ -129,6 +130,21 @@ export class AuthController {
     const result = await this.authService.resetPassword(dto, extractRequestMeta(req));
     res.clearCookie(this.cookieName, this.buildClearCookieOptions());
     return result;
+  }
+
+  @Post('change-password')
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Change authenticated user password and revoke other sessions' })
+  @ApiResponse({ status: 200, description: 'Password updated' })
+  @ApiResponse({ status: 400, description: 'Current password incorrect or weak new password' })
+  async changePassword(
+    @Body() dto: ChangePasswordDto,
+    @CurrentUser() user: AuthenticatedUser,
+    @Req() req: Request,
+  ) {
+    const rawCookie = this.readRefreshCookie(req);
+    return this.authService.changePassword(user.id, dto, rawCookie, extractRequestMeta(req));
   }
 
   @Get('me')

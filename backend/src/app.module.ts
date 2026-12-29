@@ -23,6 +23,8 @@ import { VendorsModule } from './vendors/vendors.module';
 import { MaintenanceModule } from './maintenance/maintenance.module';
 import { AccountingModule } from './accounting/accounting.module';
 import { ReportsModule } from './reports/reports.module';
+import { SearchModule } from './search/search.module';
+import { NotificationsModule } from './notifications/notifications.module';
 import { JwtAuthGuard, RolesGuard } from './common';
 import { HealthController } from './health.controller';
 
@@ -60,6 +62,8 @@ import { HealthController } from './health.controller';
     MaintenanceModule,
     AccountingModule,
     ReportsModule,
+    SearchModule,
+    NotificationsModule,
   ],
   controllers: [HealthController],
   providers: [

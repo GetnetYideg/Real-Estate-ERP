@@ -112,6 +112,9 @@ export const AuditAction = {
   // Phase 7: Dashboard & Reports
   DASHBOARD_SETTINGS_UPDATED: 'DASHBOARD_SETTINGS_UPDATED',
   REPORT_EXPORTED: 'REPORT_EXPORTED',
+
+  // Phase 8: Auth & Notifications
+  PASSWORD_CHANGED: 'PASSWORD_CHANGED',
 } as const;
 
 export type AuditActionType = (typeof AuditAction)[keyof typeof AuditAction];

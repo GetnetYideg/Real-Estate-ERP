@@ -101,4 +101,14 @@ export class UpdateBillingSettingsDto {
   @IsOptional()
   @IsBoolean()
   overpaymentAsCredit?: boolean;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    maxLength: 2000,
+    description: 'Instructions shown in the Tenant Portal explaining how to pay rent',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  paymentInstructions?: string | null;
 }

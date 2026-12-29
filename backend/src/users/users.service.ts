@@ -13,6 +13,7 @@ import { AuditAction } from '../audit/audit.actions';
 import { InvitationsService } from '../invitations/invitations.service';
 import { canInviteRole } from '../invitations/role-policy';
 import { MailService } from '../mail/mail.service';
+import { buildPaginatedResponse, PaginatedResponse } from '../common/dto/pagination.dto';
 import { AuthenticatedUser, RequestMeta } from '../common/types/auth.types';
 import { InviteUserDto } from './dto/invite-user.dto';
 import { UpdateUserStatusDto } from './dto/update-user-status.dto';
@@ -362,6 +363,53 @@ export class UsersService {
     });
 
     return updated;
+  }
+
+  async findAll(query: {
+    page: number;
+    limit: number;
+    role?: Role;
+    status?: UserStatus;
+    search?: string;
+  }): Promise<PaginatedResponse<unknown>> {
+    const where: Prisma.UserWhereInput = {};
+    if (query.role) where.role = query.role;
+    if (query.status) where.status = query.status;
+    if (query.search?.trim()) {
+      const q = query.search.trim();
+      where.OR = [
+        { email: { contains: q, mode: 'insensitive' } },
+        { staffProfile: { name: { contains: q, mode: 'insensitive' } } },
+        { ownerProfile: { name: { contains: q, mode: 'insensitive' } } },
+        { tenantProfile: { name: { contains: q, mode: 'insensitive' } } },
+        { vendorProfile: { name: { contains: q, mode: 'insensitive' } } },
+      ];
+    }
+
+    const skip = (query.page - 1) * query.limit;
+    const [data, total] = await Promise.all([
+      this.prisma.user.findMany({
+        where,
+        select: {
+          id: true,
+          email: true,
+          role: true,
+          status: true,
+          createdAt: true,
+          updatedAt: true,
+          staffProfile: { select: { id: true, name: true, jobTitle: true } },
+          ownerProfile: { select: { id: true, name: true } },
+          tenantProfile: { select: { id: true, name: true } },
+          vendorProfile: { select: { id: true, name: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: query.limit,
+      }),
+      this.prisma.user.count({ where }),
+    ]);
+
+    return buildPaginatedResponse(data, total, query.page, query.limit);
   }
 
   private async createRoleProfile(

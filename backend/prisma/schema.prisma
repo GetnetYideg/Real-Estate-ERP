@@ -301,6 +301,8 @@ model User {
   closedFiscalPeriods    FiscalPeriod[]
   generatedStatements    OwnerStatement[]
   recordedPayouts        Payout[]
+  notifications          Notification[]
+  notificationPrefs      NotificationPreference[]
   ownerProfile           Owner?
   tenantProfile      Tenant?
   vendorProfile      Vendor?
@@ -581,6 +583,7 @@ model BillingSettings {
   receiptNumberPrefix      String      @default("RCP") @map("receipt_number_prefix")
   exemptDepositFromLateFee Boolean     @default(true) @map("exempt_deposit_from_late_fee")
   overpaymentAsCredit      Boolean     @default(true) @map("overpayment_as_credit")
+  paymentInstructions      String?     @default("Bank transfer to the property management account or pay in person at the management office.") @map("payment_instructions")
   createdAt                DateTime    @default(now()) @map("created_at")
   updatedAt                DateTime    @updatedAt @map("updated_at")
 
@@ -1216,4 +1219,51 @@ model DashboardSettings {
   updatedAt            DateTime @updatedAt @map("updated_at")
 
   @@map("dashboard_settings")
+}
+
+enum NotificationType {
+  INVOICE_ISSUED
+  PAYMENT_RECORDED
+  INVOICE_OVERDUE
+  WORK_ORDER_CREATED
+  WORK_ORDER_ASSIGNED
+  WORK_ORDER_COMPLETED
+  LEASE_EXPIRING
+  STATEMENT_FINALIZED
+  PAYOUT_RECORDED
+  INVITATION_EXPIRED
+}
+
+model Notification {
+  id         String           @id @default(uuid())
+  userId     String           @map("user_id")
+  type       NotificationType
+  title      String
+  body       String
+  entityType String?          @map("entity_type")
+  entityId   String?          @map("entity_id")
+  /// Idempotency key preventing duplicate notifications per event + recipient.
+  eventKey   String?          @unique @map("event_key")
+  readAt     DateTime?        @map("read_at")
+  createdAt  DateTime         @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt, createdAt])
+  @@index([createdAt])
+  @@map("notifications")
+}
+
+model NotificationPreference {
+  id           String           @id @default(uuid())
+  userId       String           @map("user_id")
+  type         NotificationType
+  emailEnabled Boolean          @default(true) @map("email_enabled")
+  createdAt    DateTime         @default(now()) @map("created_at")
+  updatedAt    DateTime         @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, type])
+  @@map("notification_preferences")
 }

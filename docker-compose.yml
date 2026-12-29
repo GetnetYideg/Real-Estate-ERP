@@ -26,5 +26,42 @@ services:
       - '${SMTP_PORT:-1025}:1025'
       - '${MAILHOG_UI_PORT:-8025}:8025'
 
+  backend:
+    build:
+      context: ./backend
+    container_name: realestate_erp_backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mailhog:
+        condition: service_started
+    environment:
+      NODE_ENV: development
+      PORT: 3000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-realestate_erp}?schema=public
+      JWT_SECRET: ${JWT_SECRET:-dev_docker_compose_jwt_secret_change_me_32}
+      COOKIE_SECURE: 'false'
+      SMTP_HOST: mailhog
+      SMTP_PORT: 1025
+      APP_URL: http://localhost:8080
+      CORS_ORIGINS: http://localhost:8080,http://localhost:5173
+      ENABLE_MANUAL_JOBS: 'true'
+    ports:
+      - '3000:3000'
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_URL: /api/v1
+        VITE_DEMO_MODE: ${VITE_DEMO_MODE:-true}
+    container_name: realestate_erp_frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - '8080:80'
+
 volumes:
   postgres_data:
